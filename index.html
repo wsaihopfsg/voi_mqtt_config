@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>VOI MQTT Remote Configurator</title>
+  <link rel="stylesheet" href="css/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.3/dist/mqtt.min.js"></script>
+</head>
+<body>
+  <!-- Broker Connect Modal (Zero credentials stored in repo; password stays in memory only) -->
+  <div id="connect-modal" class="modal-overlay">
+    <div class="modal-card connect-card">
+      <div class="modal-header">
+        <div>
+          <div class="brand-badge">P+F VOI &bull; Static Web MQTT</div>
+          <h2>Connect to MQTT Broker</h2>
+        </div>
+        <button class="btn-icon hidden" id="close-connect-modal" aria-label="Close">&times;</button>
+      </div>
+      <p class="muted small" style="margin-top:0;">
+        Connects directly over encrypted <code>wss://</code> (EMQX port <code>8084</code>). Non-secret settings are saved in your browser; <strong>password is never saved</strong>.
+      </p>
+      <form id="connect-form">
+        <div class="grid-2">
+          <div class="field">
+            <label>Broker Host</label>
+            <input type="text" id="conn-host" placeholder="e.g. xxxx.emqxsl.com" required />
+          </div>
+          <div class="field">
+            <label>WSS Port</label>
+            <input type="number" id="conn-port" value="8084" required />
+          </div>
+          <div class="field">
+            <label>Username</label>
+            <input type="text" id="conn-user" placeholder="e.g. icdm_tcp" autocomplete="username" />
+          </div>
+          <div class="field">
+            <label>Password (memory only)</label>
+            <input type="password" id="conn-pass" placeholder="Enter broker password" autocomplete="current-password" />
+          </div>
+          <div class="field">
+            <label>Your Operator Name</label>
+            <input type="text" id="conn-operator" placeholder="e.g. Sai Ho's Phone" />
+          </div>
+          <div class="field">
+            <label>Payload Mode</label>
+            <select id="conn-mode">
+              <option value="default">Default MQTT (JSON)</option>
+              <option value="sparkplug">Sparkplug B (Protobuf)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Topic Base Path (Default MQTT)</label>
+            <input type="text" id="conn-base" value="icdm-tcp" />
+          </div>
+          <div class="field">
+            <label>WebSocket Path</label>
+            <input type="text" id="conn-path" value="/mqtt" />
+          </div>
+          <div class="field">
+            <label>Publish Topic (Web &rarr; ICDM)</label>
+            <input type="text" id="conn-pub-tpl" value="port{port}/rx" placeholder="e.g. port{port}/rx or port{port}_rx" />
+          </div>
+          <div class="field">
+            <label>Subscribe Topic (ICDM &rarr; Web)</label>
+            <input type="text" id="conn-sub-tpl" value="port{port}/tx" placeholder="e.g. port{port}/tx or port{port}_tx" />
+          </div>
+        </div>
+        <details style="margin-top:10px;">
+          <summary class="muted small" style="cursor:pointer;font-weight:600;">Advanced (Sparkplug B & Timeout)</summary>
+          <div class="grid-3" style="margin-top:8px;">
+            <div class="field">
+              <label>Sparkplug Group ID</label>
+              <input type="text" id="conn-spb-group" value="Pepperl-Fuchs" />
+            </div>
+            <div class="field">
+              <label>Sparkplug Edge Node</label>
+              <input type="text" id="conn-spb-node" value="DeviceMaster" />
+            </div>
+            <div class="field">
+              <label>Cmd Timeout (sec)</label>
+              <input type="number" step="0.5" min="1" max="30" id="conn-timeout" value="5" />
+            </div>
+          </div>
+        </details>
+        <div id="conn-error" class="error-text hidden"></div>
+        <div style="display:flex;gap:8px;margin-top:14px;">
+          <button type="submit" class="btn btn-primary btn-full">Connect via WSS</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Unsaved Settings Before Disconnect Modal -->
+  <div id="unsaved-modal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Unsaved Settings</h3>
+        <button class="btn-icon" id="close-unsaved-modal" aria-label="Close">&times;</button>
+      </div>
+      <p id="unsaved-modal-msg" class="muted">
+        You have unsaved temporary (<code>#</code>) changes in RAM. Would you like to save them to non-volatile memory before disconnecting?
+      </p>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px;">
+        <button id="btn-unsaved-save" class="btn btn-primary btn-full">Save to Device &amp; Disconnect</button>
+        <button id="btn-unsaved-discard" class="btn btn-danger btn-full">Disconnect Without Saving</button>
+        <button id="btn-unsaved-cancel" class="btn btn-secondary btn-full">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ASCII Reference Modal -->
+  <div id="ascii-modal" class="modal-overlay hidden">
+    <div class="modal-card ascii-card">
+      <div class="modal-header">
+        <h3>ASCII Control Character Reference (%XX)</h3>
+        <button class="btn-icon" id="close-ascii-modal" aria-label="Close">&times;</button>
+      </div>
+      <p class="muted">Use <code>%XX</code> hex notation in Prefix, Suffix, Match Code, or Data Format strings (e.g., <code>%0D</code> for CR, <code>%0A</code> for LF).</p>
+      <div id="ascii-table-grid" class="ascii-grid"></div>
+    </div>
+  </div>
+
+  <!-- App Shell -->
+  <div class="app-shell">
+    <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <div class="brand-logo">VOI</div>
+          <div>
+            <div class="brand-title">CleverReader</div>
+            <div class="brand-sub">ICDM-RX/TCP MQTT</div>
+          </div>
+        </div>
+        <button id="close-drawer-btn" class="btn-icon mobile-only" aria-label="Close menu">&times;</button>
+      </div>
+
+      <nav class="nav-list" id="nav-list">
+        <div class="nav-section">Connection & Live</div>
+        <button class="nav-item active" data-page="overview">
+          <span class="nav-icon">&#9673;</span><span>Overview & MQTT</span>
+        </button>
+        <button class="nav-item" data-page="results">
+          <span class="nav-icon">&#9783;</span><span>Read Results</span>
+          <span id="nav-scan-count" class="badge">0</span>
+        </button>
+
+        <div class="nav-section">Configuration</div>
+        <button class="nav-item" data-page="symbologies">
+          <span class="nav-icon">&#9641;</span><span>Code Symbologies</span>
+        </button>
+        <button class="nav-item" data-page="trigger">
+          <span class="nav-icon">&#9654;</span><span>Trigger Mode</span>
+        </button>
+        <button class="nav-item" data-page="performance">
+          <span class="nav-icon">&#9881;</span><span>Reading Performance</span>
+        </button>
+        <button class="nav-item" data-page="roi">
+          <span class="nav-icon">&#9635;</span><span>Region of Interest</span>
+        </button>
+        <button class="nav-item" data-page="formatting">
+          <span class="nav-icon">&#8644;</span><span>Data Formatting</span>
+        </button>
+        <button class="nav-item" data-page="matchcode">
+          <span class="nav-icon">&#10003;</span><span>Match Code</span>
+        </button>
+        <button class="nav-item" data-page="system">
+          <span class="nav-icon">&#9874;</span><span>System Settings</span>
+        </button>
+
+        <div class="nav-section">Tools & Device</div>
+        <button class="nav-item" data-page="actions">
+          <span class="nav-icon">&#128190;</span><span>Device Actions</span>
+        </button>
+        <button class="nav-item" data-page="cli">
+          <span class="nav-icon">&gt;_</span><span>Command Line</span>
+        </button>
+        <button class="nav-item" data-page="product">
+          <span class="nav-icon">&#8505;</span><span>Product Info</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="btn-open-connect" class="btn btn-secondary btn-sm btn-full" style="margin-bottom:8px;">Broker Settings</button>
+        <div class="muted small">Temporary edits use <code>#</code> (RAM).<br/>Click <strong>Save</strong> to commit NV.</div>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menu-btn" class="btn-icon mobile-only" aria-label="Open menu">&#9776;</button>
+          <div class="status-pills">
+            <span id="pill-broker" class="pill pill-neutral">Broker: Offline</span>
+            <span id="pill-gateway" class="pill pill-neutral hide-xs">ICDM: Waiting</span>
+            <span id="pill-mode" class="pill pill-info hide-xs">JSON</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <label class="port-picker" title="Active ICDM-RX/TCP Serial Port">
+            <span class="hide-xs">Port</span>
+            <select id="port-select">
+              <option value="1">Port 1</option>
+              <option value="2">Port 2</option>
+              <option value="3">Port 3</option>
+              <option value="4">Port 4</option>
+            </select>
+          </label>
+
+          <button id="btn-quick-trigger" class="btn btn-secondary btn-sm controller-only" title="Send software scan trigger">
+            &#9654; <span class="hide-xs">Trigger</span>
+          </button>
+
+          <button id="btn-save-nv" class="btn btn-primary btn-sm controller-only" title="Commit RAM (#) settings to non-volatile memory (@ + CUSSAV)">
+            <span>Save</span>
+            <span id="dirty-dot" class="dirty-dot hidden"></span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Single-Controller Lock / Monitor Banner -->
+      <div id="lock-banner" class="lock-banner lock-free hidden">
+        <div class="lock-info">
+          <span id="lock-badge" class="lock-badge">MONITOR</span>
+          <span id="lock-text">Read-Only — Waiting for broker connection</span>
+        </div>
+        <div class="lock-actions">
+          <button id="btn-claim-control" class="btn btn-primary btn-sm hidden">Take Control</button>
+          <button id="btn-force-takeover" class="btn btn-danger btn-sm hidden">Force Takeover</button>
+          <button id="btn-release-control" class="btn btn-secondary btn-sm hidden">Release Control</button>
+        </div>
+      </div>
+
+      <!-- Live Latest Scan Ticker -->
+      <div id="scan-ticker" class="scan-ticker hidden">
+        <span class="ticker-label">LAST SCAN</span>
+        <span id="ticker-port" class="ticker-port">P1</span>
+        <code id="ticker-value" class="ticker-value"></code>
+        <span id="ticker-time" class="ticker-time"></span>
+      </div>
+
+      <main id="page-container" class="page-container"></main>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="js/sparkplug_codec.js"></script>
+  <script src="js/voi_protocol.js"></script>
+  <script src="js/mqtt_client.js"></script>
+  <script src="js/params.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
