@@ -1023,23 +1023,10 @@
 
     return `
       <div class="page-header">
-        <div><h1>Data Formatting</h1><p>Prefix, Suffix, AIM ID, and Data Format Sequence Builder</p></div>
+        <div><h1>Data Formatting</h1><p>Data Format Sequence Builder, Prefix, Suffix, and AIM ID</p></div>
         <div class="page-actions">
           <button class="btn btn-secondary" id="btn-ascii-ref">ASCII Table</button>
           <button class="btn btn-secondary controller-only" id="btn-sync-fmt" ${dis}>Sync from Device</button>
-        </div>
-      </div>
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-title">Custom Prefix (<code>CPR</code>)</div>
-          <div class="switch-row"><span>Enable Prefix</span><label class="switch"><input type="checkbox" id="cpr-ena" ${cprEna?"checked":""} ${dis} /><span class="slider"></span></label></div>
-          <div class="field"><label>Prefix (ASCII or %XX hex)</label><input type="text" id="cpr-set" value="${esc(cprSet)}" placeholder="e.g. %02" ${dis} /></div>
-        </div>
-        <div class="card">
-          <div class="card-title">Custom Suffix (<code>CSU</code>) & AIM ID (<code>AID</code>)</div>
-          <div class="switch-row"><span>Enable Suffix</span><label class="switch"><input type="checkbox" id="csu-ena" ${csuEna?"checked":""} ${dis} /><span class="slider"></span></label></div>
-          <div class="field"><label>Suffix (ASCII or %XX hex)</label><input type="text" id="csu-set" value="${esc(csuSet)}" placeholder="e.g. %0D%0A" ${dis} /></div>
-          <div class="switch-row" style="margin-top:8px;"><span>Transmit AIM ID (<code>AIDENA</code>)</span><label class="switch"><input type="checkbox" id="aid-ena" ${aidEna?"checked":""} ${dis} /><span class="slider"></span></label></div>
         </div>
       </div>
       <div class="card">
@@ -1062,6 +1049,11 @@
           </div>
         </div>
 
+        <div class="grid-2" style="margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--border);">
+          <div class="field"><label>Simulator Test Input</label><input type="text" id="dfm-test-in" value="${esc(state.dfmTestInput)}" /></div>
+          <div class="field"><label>Simulated Output</label><input type="text" id="dfm-test-out" value="${esc(simulateDfm(state.dfmTestInput, state.dfmSteps))}" readonly /></div>
+        </div>
+
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
           <select id="dfm-add-select" style="flex:1;min-width:220px;">${cmdOptions}</select>
           <button class="btn btn-secondary" id="dfm-add-btn">+ Add Step</button>
@@ -1069,11 +1061,20 @@
           <button class="btn btn-secondary controller-only" id="dfm-clear-btn" ${dis}>Clear on Device</button>
         </div>
         ${stepHtml || '<p class="muted small">No formatting steps added yet. Use the AI Assistant above or click + Add Step.</p>'}
-        <div class="grid-2" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
-          <div class="field"><label>Simulator Test Input</label><input type="text" id="dfm-test-in" value="${esc(state.dfmTestInput)}" /></div>
-          <div class="field"><label>Simulated Output</label><input type="text" id="dfm-test-out" value="${esc(simulateDfm(state.dfmTestInput, state.dfmSteps))}" readonly /></div>
-        </div>
         ${hexBody ? `<div class="dfm-hex-bar" id="dfm-hex-bar"><strong>Generated DFM Hex:</strong> <code>069999999999${esc(hexBody)}</code></div>` : ""}
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title"><span>Custom Prefix (<code>CPR</code>)</span></div>
+          <div class="switch-row"><span>Enable Prefix</span><label class="switch"><input type="checkbox" id="cpr-ena" ${cprEna?"checked":""} ${dis} /><span class="slider"></span></label></div>
+          <div class="field"><label>Prefix (ASCII or %XX hex)</label><input type="text" id="cpr-set" value="${esc(cprSet)}" placeholder="e.g. %02" ${dis} /></div>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>Custom Suffix (<code>CSU</code>) & AIM ID (<code>AID</code>)</span></div>
+          <div class="switch-row"><span>Enable Suffix</span><label class="switch"><input type="checkbox" id="csu-ena" ${csuEna?"checked":""} ${dis} /><span class="slider"></span></label></div>
+          <div class="field"><label>Suffix (ASCII or %XX hex)</label><input type="text" id="csu-set" value="${esc(csuSet)}" placeholder="e.g. %0D%0A" ${dis} /></div>
+          <div class="switch-row" style="margin-top:8px;"><span>Transmit AIM ID (<code>AIDENA</code>)</span><label class="switch"><input type="checkbox" id="aid-ena" ${aidEna?"checked":""} ${dis} /><span class="slider"></span></label></div>
+        </div>
       </div>
     `;
   }
