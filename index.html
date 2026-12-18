@@ -5,90 +5,151 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>VOI MQTT Remote Configurator</title>
   <link rel="stylesheet" href="css/styles.css" />
-  <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.3/dist/mqtt.min.js"></script>
+  <script src="js/mqtt.min.js"></script>
 </head>
 <body>
-  <!-- Broker Connect Modal (Zero credentials stored in repo; password stays in memory only) -->
+  <!-- Broker / Direct Serial Connect Modal -->
   <div id="connect-modal" class="modal-overlay">
     <div class="modal-card connect-card">
       <div class="modal-header">
         <div>
-          <div class="brand-badge">P+F VOI &bull; Static Web MQTT</div>
-          <h2>Connect to MQTT Broker</h2>
+          <div class="brand-badge">P+F VOI &bull; Static Web Configurator</div>
+          <h2>Connect to VOI Reader</h2>
         </div>
         <button class="btn-icon hidden" id="close-connect-modal" aria-label="Close">&times;</button>
       </div>
-      <p class="muted small" style="margin-top:0;">
-        Connects directly over encrypted <code>wss://</code> (EMQX port <code>8084</code>). Non-secret settings are saved in your browser; <strong>password is never saved</strong>.
-      </p>
-      <form id="connect-form">
-        <div class="grid-2">
-          <div class="field">
-            <label>Broker Host</label>
-            <input type="text" id="conn-host" placeholder="e.g. xxxx.emqxsl.com" required />
+
+      <div class="tabs" style="margin-bottom:12px;">
+        <button type="button" class="tab-btn active" id="conn-tab-mqtt" data-conn-tab="mqtt">MQTT (ICDM-RX/TCP)</button>
+        <button type="button" class="tab-btn" id="conn-tab-serial" data-conn-tab="serial">Run Without MQTT (COM / tty)</button>
+      </div>
+
+      <!-- Tab 1: MQTT -->
+      <div id="conn-panel-mqtt">
+        <p class="muted small" style="margin-top:0;">
+          Connects over <code>wss://</code> (EMQX port <code>8084</code>) or local <code>ws://</code> (internal LAN broker). Non-secret settings are saved in your browser; <strong>password is never saved</strong>.
+        </p>
+        <form id="connect-form">
+          <div class="grid-2">
+            <div class="field">
+              <label>Broker Host</label>
+              <input type="text" id="conn-host" placeholder="e.g. xxxx.emqxsl.com or 192.168.x.x" required />
+            </div>
+            <div class="field">
+              <label>WebSocket Port</label>
+              <input type="number" id="conn-port" value="8084" required />
+            </div>
+            <div class="field">
+              <label>Username</label>
+              <input type="text" id="conn-user" placeholder="e.g. icdm_tcp" autocomplete="username" />
+            </div>
+            <div class="field">
+              <label>Password (memory only)</label>
+              <input type="password" id="conn-pass" placeholder="Enter broker password" autocomplete="current-password" />
+            </div>
+            <div class="field">
+              <label>Your Operator Name</label>
+              <input type="text" id="conn-operator" placeholder="e.g. Sai Ho's Phone" />
+            </div>
+            <div class="field">
+              <label>Payload Mode</label>
+              <select id="conn-mode">
+                <option value="default">Default MQTT (JSON)</option>
+                <option value="sparkplug">Sparkplug B (Protobuf)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Topic Base Path (Default MQTT)</label>
+              <input type="text" id="conn-base" value="icdm-tcp" />
+            </div>
+            <div class="field">
+              <label>WebSocket Path</label>
+              <input type="text" id="conn-path" value="/mqtt" />
+            </div>
+            <div class="field">
+              <label>Publish Topic (Web &rarr; ICDM)</label>
+              <input type="text" id="conn-pub-tpl" value="port{port}/rx" placeholder="e.g. port{port}/rx or port{port}_rx" />
+            </div>
+            <div class="field">
+              <label>Subscribe Topic (ICDM &rarr; Web)</label>
+              <input type="text" id="conn-sub-tpl" value="port{port}/tx" placeholder="e.g. port{port}/tx or port{port}_tx" />
+            </div>
           </div>
-          <div class="field">
-            <label>WSS Port</label>
-            <input type="number" id="conn-port" value="8084" required />
+          <div style="margin-top:10px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+            <label style="display:flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;">
+              <input type="checkbox" id="conn-tls" checked /> Use TLS (<code>wss://</code>)
+            </label>
+            <span class="muted small">Uncheck for local <code>ws://</code> brokers without TLS</span>
           </div>
-          <div class="field">
-            <label>Username</label>
-            <input type="text" id="conn-user" placeholder="e.g. icdm_tcp" autocomplete="username" />
+          <details style="margin-top:10px;">
+            <summary class="muted small" style="cursor:pointer;font-weight:600;">Advanced (Sparkplug B & Timeout)</summary>
+            <div class="grid-3" style="margin-top:8px;">
+              <div class="field">
+                <label>Sparkplug Group ID</label>
+                <input type="text" id="conn-spb-group" value="Pepperl-Fuchs" />
+              </div>
+              <div class="field">
+                <label>Sparkplug Edge Node</label>
+                <input type="text" id="conn-spb-node" value="DeviceMaster" />
+              </div>
+              <div class="field">
+                <label>Cmd Timeout (sec)</label>
+                <input type="number" step="0.5" min="1" max="30" id="conn-timeout" value="5" />
+              </div>
+            </div>
+          </details>
+          <div id="conn-error" class="error-text hidden"></div>
+          <div style="display:flex;gap:8px;margin-top:14px;">
+            <button type="submit" class="btn btn-primary btn-full">Connect via MQTT</button>
           </div>
-          <div class="field">
-            <label>Password (memory only)</label>
-            <input type="password" id="conn-pass" placeholder="Enter broker password" autocomplete="current-password" />
-          </div>
-          <div class="field">
-            <label>Your Operator Name</label>
-            <input type="text" id="conn-operator" placeholder="e.g. Sai Ho's Phone" />
-          </div>
-          <div class="field">
-            <label>Payload Mode</label>
-            <select id="conn-mode">
-              <option value="default">Default MQTT (JSON)</option>
-              <option value="sparkplug">Sparkplug B (Protobuf)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>Topic Base Path (Default MQTT)</label>
-            <input type="text" id="conn-base" value="icdm-tcp" />
-          </div>
-          <div class="field">
-            <label>WebSocket Path</label>
-            <input type="text" id="conn-path" value="/mqtt" />
-          </div>
-          <div class="field">
-            <label>Publish Topic (Web &rarr; ICDM)</label>
-            <input type="text" id="conn-pub-tpl" value="port{port}/rx" placeholder="e.g. port{port}/rx or port{port}_rx" />
-          </div>
-          <div class="field">
-            <label>Subscribe Topic (ICDM &rarr; Web)</label>
-            <input type="text" id="conn-sub-tpl" value="port{port}/tx" placeholder="e.g. port{port}/tx or port{port}_tx" />
-          </div>
+        </form>
+      </div>
+
+      <!-- Tab 2: Direct Web Serial (No MQTT) -->
+      <div id="conn-panel-serial" class="hidden">
+        <div id="serial-unsupported-banner" class="alert alert-warn hidden">
+          <strong>Web Serial not supported in this browser.</strong> Direct COM/tty connection requires desktop <strong>Chrome</strong> or <strong>Edge</strong> over HTTPS/localhost. On phones or Firefox, use the <strong>MQTT</strong> tab.
         </div>
-        <details style="margin-top:10px;">
-          <summary class="muted small" style="cursor:pointer;font-weight:600;">Advanced (Sparkplug B & Timeout)</summary>
-          <div class="grid-3" style="margin-top:8px;">
+        <p class="muted small" style="margin-top:0;">
+          Connect directly to a locally plugged-in VOI1000/1100 reader over RS-232 / USB-Serial (<code>COM</code> or <code>/dev/tty*</code>). <strong>Auto-Detect</strong> probes your last saved settings first, then scans <code>9600–115200</code> (8N1 &amp; 8N2) automatically.
+        </p>
+
+        <div id="serial-probe-status" class="alert alert-info hidden"></div>
+        <div id="serial-error" class="error-text hidden"></div>
+
+        <div style="display:flex;gap:8px;margin-top:12px;">
+          <button type="button" id="btn-serial-autodetect" class="btn btn-primary btn-full">Select Port &amp; Auto-Detect</button>
+          <button type="button" id="btn-serial-abort" class="btn btn-danger hidden">Cancel</button>
+        </div>
+
+        <details style="margin-top:12px;">
+          <summary class="muted small" style="cursor:pointer;font-weight:600;">Manual Serial Settings (Skip Auto-Detect)</summary>
+          <div class="grid-2" style="margin-top:8px;">
             <div class="field">
-              <label>Sparkplug Group ID</label>
-              <input type="text" id="conn-spb-group" value="Pepperl-Fuchs" />
+              <label>Baud Rate</label>
+              <select id="serial-baud">
+                <option value="115200" selected>115200</option>
+                <option value="57600">57600</option>
+                <option value="38400">38400</option>
+                <option value="19200">19200</option>
+                <option value="14400">14400</option>
+                <option value="9600">9600</option>
+                <option value="4800">4800</option>
+                <option value="2400">2400</option>
+                <option value="1200">1200</option>
+              </select>
             </div>
             <div class="field">
-              <label>Sparkplug Edge Node</label>
-              <input type="text" id="conn-spb-node" value="DeviceMaster" />
-            </div>
-            <div class="field">
-              <label>Cmd Timeout (sec)</label>
-              <input type="number" step="0.5" min="1" max="30" id="conn-timeout" value="5" />
+              <label>Stop Bits</label>
+              <select id="serial-stopbits">
+                <option value="1" selected>1 Stop Bit (8N1)</option>
+                <option value="2">2 Stop Bits (8N2)</option>
+              </select>
             </div>
           </div>
+          <button type="button" id="btn-serial-manual" class="btn btn-secondary btn-full" style="margin-top:10px;">Select Port &amp; Connect Manually</button>
         </details>
-        <div id="conn-error" class="error-text hidden"></div>
-        <div style="display:flex;gap:8px;margin-top:14px;">
-          <button type="submit" class="btn btn-primary btn-full">Connect via WSS</button>
-        </div>
-      </form>
+      </div>
     </div>
   </div>
 
@@ -252,6 +313,7 @@
   <script src="js/sparkplug_codec.js"></script>
   <script src="js/voi_protocol.js"></script>
   <script src="js/mqtt_client.js"></script>
+  <script src="js/serial_client.js"></script>
   <script src="js/params.js"></script>
   <script src="js/app.js"></script>
 </body>

@@ -82,16 +82,22 @@ window.VOI_PARAMS = {
     { code: "F2", label: "F2 — Send N chars + char", fields: [{ k: "num", label: "Count", def: 1 }, { k: "hex1", label: "Append Hex", def: "00" }] },
     { code: "F3", label: "F3 — Send up to char + char", fields: [{ k: "hex1", label: "Stop Hex", def: "2D" }, { k: "hex2", label: "Append Hex", def: "00" }] },
     { code: "F4", label: "F4 — Send char N times", fields: [{ k: "hex1", label: "Char Hex", def: "20" }, { k: "num", label: "Repeat", def: 1 }] },
+    { code: "E9", label: "E9 — Send all except last N", fields: [{ k: "num", label: "Omit Last", def: 1 }] },
+    { code: "B3", label: "B3 — Insert symbology name", fields: [] },
+    { code: "B4", label: "B4 — Insert barcode length", fields: [] },
     { code: "F5", label: "F5 — Move cursor forward N", fields: [{ k: "num", label: "Steps", def: 1 }] },
     { code: "F6", label: "F6 — Move cursor backward N", fields: [{ k: "num", label: "Steps", def: 1 }] },
     { code: "F7", label: "F7 — Move cursor to start", fields: [] },
     { code: "EA", label: "EA — Move cursor to end", fields: [] },
-    { code: "F8", label: "F8 — Search forward for char", fields: [{ k: "hex1", label: "Target Hex", def: "2D" }] },
-    { code: "E9", label: "E9 — Send all except last N", fields: [{ k: "num", label: "Omit Last", def: 1 }] },
     { code: "B0", label: "B0 — Search forward for string", fields: [{ k: "str1", label: "Search String", def: "" }] },
     { code: "B1", label: "B1 — Search backward for string", fields: [{ k: "str1", label: "Search String", def: "" }] },
-    { code: "BA", label: "BA — Replace string", fields: [{ k: "num", label: "Max (0=all)", def: 0 }, { k: "str1", label: "Find", def: "" }, { k: "str2", label: "Replace", def: "" }] },
-    { code: "E4", label: "E4 — Replace hex char pair", fields: [{ k: "hex1", label: "Old Hex", def: "2D" }, { k: "hex2", label: "New Hex", def: "5F" }] }
+    { code: "E6", label: "E6 — Search forward non-matching char", fields: [{ k: "hex1", label: "Skip Hex", def: "30" }] },
+    { code: "E7", label: "E7 — Search backward non-matching char", fields: [{ k: "hex1", label: "Skip Hex", def: "30" }] },
+    { code: "F8", label: "F8 — Search forward for char", fields: [{ k: "hex1", label: "Target Hex", def: "2D" }] },
+    { code: "F9", label: "F9 — Search backward for char", fields: [{ k: "hex1", label: "Target Hex", def: "2D" }] },
+    { code: "FB", label: "FB — Suppress/remove char", fields: [{ k: "hex1", label: "Remove Hex", def: "2D" }] },
+    { code: "E4", label: "E4 — Replace hex char pair", fields: [{ k: "hex1", label: "Old Hex", def: "2D" }, { k: "hex2", label: "New Hex", def: "5F" }] },
+    { code: "BA", label: "BA — Replace string", fields: [{ k: "num", label: "Max (0=all)", def: 0 }, { k: "str1", label: "Find", def: "" }, { k: "str2", label: "Replace", def: "" }] }
   ],
 
   asciiControl: [

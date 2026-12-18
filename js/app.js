@@ -3,6 +3,8 @@
   "use strict";
 
   const STORAGE_KEY = "voi_mqtt_static_cfg_v1";
+  const AI_MANUAL_URL = "https://wsaihopfsg.github.io/voi_formatter/data-formatter-cheatsheet.md";
+  const AI_PROXY_URL = "https://voi-formatter.wsaiho.com";
 
   const state = {
     page: "overview",
@@ -15,6 +17,11 @@
     values: {},
     dfmSteps: [],
     dfmTestInput: "65756931199",
+    dfmAiPrompt: "",
+    dfmAiResult: "",
+    dfmAiBusy: false,
+    dfmAiStatus: "checking", // "checking" | "online" | "offline"
+    dfmManualCache: null,
   };
 
   function $(id) { return document.getElementById(id); }
@@ -85,6 +92,7 @@
       host: "",
       port: 8084,
       path: "/mqtt",
+      useTls: true,
       username: "",
       operator: "",
       mode: "default",
@@ -103,6 +111,7 @@
         host: cfg.host,
         port: cfg.port,
         path: cfg.path,
+        useTls: cfg.useTls !== false,
         username: cfg.username,
         operator: cfg.operator,
         mode: cfg.mode,
@@ -117,55 +126,66 @@
     } catch (_) {}
   }
 
-  // ---------------- MQTT Client Instance ----------------
-  const mqttClient = new window.VoiMqttClient({
-    onStatus: (st) => {
-      state.status = st;
-      if (st.brokerConnected) {
-        $("connect-modal").classList.add("hidden");
-        $("close-connect-modal").classList.remove("hidden");
-      }
-      updateChrome();
-      if (state.page === "overview" || state.page === "product" || state.page === "actions") {
-        renderPage();
-      }
-    },
-    onScan: (scan) => {
-      state.scans.unshift(scan);
-      if (state.scans.length > 200) state.scans.pop();
-      showScanTicker(scan);
-      $("nav-scan-count").textContent = state.scans.length;
-      if (state.page === "results" || state.page === "matchcode" || state.page === "overview") {
-        renderPage();
-      }
-    },
-    onLog: (entry) => {
-      state.logs.push(entry);
-      if (state.logs.length > 200) state.logs.shift();
-      if (state.page === "cli") appendCliLog(entry);
-    },
-    onLockEvent: (ev) => {
-      if (ev.kind === "claimed") {
-        toast(`Controller lock acquired (${ev.holder.operator})`, "ok");
-      } else if (ev.kind === "takeover") {
-        toast(`Forced takeover successful — you are now Controller`, "ok");
-      } else if (ev.kind === "released") {
-        toast("Released control — switched to Monitor (Read-Only) mode", "info");
-      } else if (ev.kind === "stepped_down") {
-        toast(`Control taken over by ${ev.holder.operator} — now in Monitor (Read-Only) mode`, "err");
-      }
-      updateChrome();
-      renderPage();
-    },
-  });
+  // ---------------- Transport Clients (MQTT & Direct Web Serial) ----------------
+  let activeMode = "mqtt"; // "mqtt" | "serial"
+  let serialAbortCtrl = null;
 
-  // ---------------- Actions via MQTT Client ----------------
+  function makeCommonCallbacks(modeName) {
+    return {
+      onStatus: (st) => {
+        if (activeMode !== modeName) return;
+        state.status = st;
+        if (st.brokerConnected) {
+          $("connect-modal").classList.add("hidden");
+          $("close-connect-modal").classList.remove("hidden");
+        }
+        updateChrome();
+        if (state.page === "overview" || state.page === "product" || state.page === "actions") {
+          renderPage();
+        }
+      },
+      onScan: (scan) => {
+        if (activeMode !== modeName) return;
+        state.scans.unshift(scan);
+        if (state.scans.length > 200) state.scans.pop();
+        showScanTicker(scan);
+        $("nav-scan-count").textContent = state.scans.length;
+        if (state.page === "results" || state.page === "matchcode" || state.page === "overview") {
+          renderPage();
+        }
+      },
+      onLog: (entry) => {
+        if (activeMode !== modeName) return;
+        state.logs.push(entry);
+        if (state.logs.length > 200) state.logs.shift();
+        if (state.page === "cli") appendCliLog(entry);
+      },
+      onLockEvent: (ev) => {
+        if (activeMode !== modeName) return;
+        if (ev.kind === "claimed") toast(`Controller lock acquired (${ev.holder.operator})`, "ok");
+        else if (ev.kind === "takeover") toast("Forced takeover successful — you are now Controller", "ok");
+        else if (ev.kind === "released") toast("Released control — switched to Monitor (Read-Only) mode", "info");
+        else if (ev.kind === "stepped_down") toast(`Control taken over by ${ev.holder.operator} — now in Monitor (Read-Only) mode`, "err");
+        updateChrome();
+        renderPage();
+      },
+    };
+  }
+
+  const mqttClient = new window.VoiMqttClient(makeCommonCallbacks("mqtt"));
+  const serialClient = new window.VoiSerialClient(makeCommonCallbacks("serial"));
+
+  function activeTransport() {
+    return activeMode === "serial" ? serialClient : mqttClient;
+  }
+
+  // ---------------- Actions via Active Transport ----------------
   async function sendCmd(command, permanent = false) {
     if (!isController()) {
-      toast("Monitor (Read-Only) mode — click Take Control to edit.", "err");
+      toast(activeMode === "serial" ? "Serial port not connected." : "Monitor (Read-Only) mode — click Take Control to edit.", "err");
       return { ok: false };
     }
-    const res = await mqttClient.sendCommand(state.port, command, permanent);
+    const res = await activeTransport().sendCommand(state.port, command, permanent);
     if (res.ok) toast(`Sent: ${command}`, "ok");
     else toast(res.error || `Command failed (${res.status}): ${command}`, "err");
     return res;
@@ -173,12 +193,12 @@
 
   async function triggerRaw(payload) {
     if (!isController()) {
-      toast("Monitor (Read-Only) mode — click Take Control to trigger.", "err");
+      toast(activeMode === "serial" ? "Serial port not connected." : "Monitor (Read-Only) mode — click Take Control to trigger.", "err");
       return;
     }
     try {
-      await mqttClient.sendRawTrigger(state.port, payload);
-      toast(`Published raw trigger: ${payload}`, "ok");
+      await activeTransport().sendRawTrigger(state.port, payload);
+      toast(`Sent raw trigger: ${payload}`, "ok");
     } catch (e) {
       toast(e.message, "err");
     }
@@ -186,28 +206,28 @@
 
   async function syncGroup(group, silent = false) {
     if (!isController()) {
-      if (!silent) toast("Take Control first to query settings from VOI.", "info");
+      if (!silent) toast(activeMode === "serial" ? "Connect to serial port first." : "Take Control first to query settings from VOI.", "info");
       return;
     }
-    if (!silent) toast(`Syncing ${group} from Port ${state.port}...`, "info");
-    const res = await mqttClient.syncGroup(state.port, group);
+    if (!silent) toast(`Syncing ${group}...`, "info");
+    const res = await activeTransport().syncGroup(state.port, group);
     if (res.values) {
       Object.entries(res.values).forEach(([pid, attrs]) => {
         state.values[pid] = { ...(state.values[pid] || {}), ...attrs };
       });
     }
-    state.syncedPages.add(`${state.port}:${group}`);
+    state.syncedPages.add(`${activeMode}:${state.port}:${group}`);
     if (!silent) {
       if (res.errors?.length) toast(`Synced with ${res.errors.length} timeout/error(s)`, "err");
-      else toast(`Synced ${group} from Port ${state.port}`, "ok");
+      else toast(`Synced ${group}`, "ok");
     }
     renderPage();
   }
 
   async function doSaveSettings() {
-    if (!isController()) return toast("Monitor (Read-Only) mode — click Take Control first.", "err");
-    toast(`Saving settings to non-volatile memory on Port ${state.port}...`, "info");
-    const res = await mqttClient.saveSettingsOnDevice(state.port);
+    if (!isController()) return toast(activeMode === "serial" ? "Serial port not connected." : "Monitor (Read-Only) mode — click Take Control first.", "err");
+    toast("Saving settings to non-volatile memory...", "info");
+    const res = await activeTransport().saveSettingsOnDevice(state.port);
     if (res.ok) toast("Settings saved to non-volatile memory (@CUSSAV)", "ok");
     else toast(res.error || "Save failed", "err");
     if (state.page === "actions") renderPage();
@@ -217,7 +237,7 @@
   function showScanTicker(scan) {
     const ticker = $("scan-ticker");
     ticker.classList.remove("hidden");
-    $("ticker-port").textContent = `P${scan.port}`;
+    $("ticker-port").textContent = activeMode === "serial" ? "COM" : `P${scan.port}`;
     $("ticker-value").textContent = scan.data;
     $("ticker-time").textContent = scan.time;
     ticker.classList.remove("flash-highlight");
@@ -229,12 +249,19 @@
     const st = state.status;
     if (!st) return;
 
+    const isSerial = activeMode === "serial";
     const pBroker = $("pill-broker");
     pBroker.className = st.brokerConnected ? "pill pill-ok" : "pill pill-err";
-    pBroker.textContent = st.brokerConnected ? "Broker: Connected" : "Broker: Offline";
+    pBroker.textContent = isSerial
+      ? (st.brokerConnected ? "Serial: Connected" : "Serial: Offline")
+      : (st.brokerConnected ? "Broker: Connected" : "Broker: Offline");
 
     const pGw = $("pill-gateway");
-    if (st.gatewayOnline === true) {
+    if (isSerial) {
+      const sc = st.serialConfig || serialClient.connectionOptions;
+      pGw.className = st.brokerConnected ? "pill pill-ok hide-xs" : "pill pill-neutral hide-xs";
+      pGw.textContent = `${sc.baudRate} 8N${sc.stopBits}`;
+    } else if (st.gatewayOnline === true) {
       pGw.className = "pill pill-ok hide-xs";
       pGw.textContent = "ICDM: Online";
     } else if (st.gatewayOnline === false) {
@@ -246,32 +273,42 @@
     }
 
     const pMode = $("pill-mode");
-    pMode.textContent = st.config?.mode === "sparkplug" ? "Sparkplug B" : "MQTT JSON";
+    pMode.textContent = isSerial ? "COM / tty" : (st.config?.mode === "sparkplug" ? "Sparkplug B" : "MQTT JSON");
 
-    // Port selector
-    const count = st.portCount || 4;
-    const sel = $("port-select");
-    if (sel.options.length !== count) {
-      sel.innerHTML = "";
-      for (let i = 1; i <= count; i++) {
-        const opt = document.createElement("option");
-        opt.value = String(i);
-        opt.textContent = `Port ${i}`;
-        sel.appendChild(opt);
+    // Port selector (hidden in Direct Serial mode)
+    const portPicker = $("port-select").closest(".port-picker");
+    if (portPicker) portPicker.classList.toggle("hidden", isSerial);
+    if (!isSerial) {
+      const count = st.portCount || 4;
+      const sel = $("port-select");
+      if (sel.options.length !== count) {
+        sel.innerHTML = "";
+        for (let i = 1; i <= count; i++) {
+          const opt = document.createElement("option");
+          opt.value = String(i);
+          opt.textContent = `Port ${i}`;
+          sel.appendChild(opt);
+        }
+        sel.value = String(state.port);
       }
-      sel.value = String(state.port);
     }
 
     const dirty = !!(st.dirtyPorts && st.dirtyPorts[state.port]);
     $("dirty-dot").classList.toggle("hidden", !dirty);
 
-    // Controller / Monitor Lock Banner
+    // Controller / Monitor Lock Banner (MQTT only)
     const banner = $("lock-banner");
     const badge = $("lock-badge");
     const text = $("lock-text");
     const btnClaim = $("btn-claim-control");
     const btnForce = $("btn-force-takeover");
     const btnRelease = $("btn-release-control");
+
+    if (isSerial) {
+      banner.classList.add("hidden");
+      document.body.classList.toggle("monitor-mode", !st.brokerConnected);
+      return;
+    }
 
     if (!st.brokerConnected) {
       banner.classList.add("hidden");
@@ -332,28 +369,34 @@
     const cfg = st.config || loadSavedConfig();
     const gw = st.gatewayInfo || {};
     const dev = (st.deviceInfoByPort || {})[state.port] || {};
+    const isSerial = activeMode === "serial";
     const lockText = st.isController
       ? `You (${cfg.operator || st.clientId})`
       : (st.lockHolder?.operator || "None (Free)");
 
-    return `
-      <div class="page-header">
-        <div>
-          <h1>Overview & MQTT Connection</h1>
-          <p>Pure static HTML/JS &rarr; EMQX WSS (<code>${esc(cfg.host || "not configured")}:${esc(cfg.port || 8084)}</code>) &rarr; ICDM-RX/TCP</p>
-        </div>
-        <div class="page-actions">
-          <button class="btn btn-secondary" id="btn-ov-broker">Broker Settings</button>
-          <button class="btn btn-secondary controller-only" id="btn-query-voi" ${roAttr()}>Query VOI (QRYSYS)</button>
-          ${st.brokerConnected
-            ? `<button class="btn btn-danger" id="btn-broker-toggle">Disconnect</button>`
-            : `<button class="btn btn-primary" id="btn-broker-toggle">Connect</button>`}
-        </div>
-      </div>
+    const headerTitle = isSerial ? "Overview & Direct Serial Connection" : "Overview & MQTT Connection";
+    const headerSub = isSerial
+      ? `Direct Web Serial (COM / tty) &rarr; <code>${esc(st.serialSummary || "Not connected")}</code>`
+      : `Pure static HTML/JS &rarr; MQTT ${cfg.useTls === false ? "WS" : "WSS"} (<code>${esc(cfg.host || "not configured")}:${esc(cfg.port || 8084)}</code>) &rarr; ICDM-RX/TCP`;
 
-      ${st.lastError ? `<div class="alert alert-warn"><strong>Broker notice:</strong> ${esc(st.lastError)}</div>` : ""}
-
-      <div class="grid-2">
+    const leftCard = isSerial
+      ? `
+        <div class="card">
+          <div class="card-title">
+            <span>Direct Serial Connection (COM / tty)</span>
+            <span class="pill ${st.brokerConnected ? "pill-ok" : "pill-neutral"}">${st.brokerConnected ? "Connected" : "Disconnected"}</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <tr><th>Transport</th><td>Web Serial API (Local RS-232)</td></tr>
+              <tr><th>Serial Config</th><td><code>${esc(st.serialSummary || "—")}</code></td></tr>
+              <tr><th>Control Mode</th><td>Direct (Local Exclusive)</td></tr>
+              <tr><th>VOI Product</th><td>${esc(dev["Product Name"] || dev.ProductName || "Click Query VOI")}</td></tr>
+              <tr><th>Firmware</th><td>${esc(dev["Firmware Version"] || "—")}</td></tr>
+            </table>
+          </div>
+        </div>`
+      : `
         <div class="card">
           <div class="card-title">
             <span>ICDM-RX/TCP Gateway</span>
@@ -369,14 +412,36 @@
               <tr><th>VOI Product</th><td>${esc(dev["Product Name"] || dev.ProductName || "Click Query VOI")}</td></tr>
             </table>
           </div>
+        </div>`;
+
+    return `
+      <div class="page-header">
+        <div>
+          <h1>${headerTitle}</h1>
+          <p>${headerSub}</p>
         </div>
+        <div class="page-actions">
+          <button class="btn btn-secondary" id="btn-ov-broker">${isSerial ? "Connection Settings" : "Broker Settings"}</button>
+          <button class="btn btn-secondary controller-only" id="btn-query-voi" ${roAttr()}>Query VOI (QRYSYS)</button>
+          ${st.brokerConnected
+            ? `<button class="btn btn-danger" id="btn-broker-toggle">Disconnect</button>`
+            : `<button class="btn btn-primary" id="btn-broker-toggle">Connect</button>`}
+        </div>
+      </div>
+
+      ${st.lastError ? `<div class="alert alert-warn"><strong>${isSerial ? "Serial notice" : "Broker notice"}:</strong> ${esc(st.lastError)}</div>` : ""}
+
+      <div class="grid-2">
+        ${leftCard}
 
         <div class="card">
           <div class="card-title">
-            <span>Live Barcode Stream (Multi-Subscriber)</span>
+            <span>${isSerial ? "Live Barcode Stream" : "Live Barcode Stream (Multi-Subscriber)"}</span>
             <button class="btn btn-secondary btn-sm controller-only" id="btn-soft-trigger" ${roAttr()}>SCNTRG1</button>
           </div>
-          <p class="muted small">All connected browsers/phones receive live barcode scans simultaneously, even in <strong>Monitor (Read-Only)</strong> mode.</p>
+          <p class="muted small">${isSerial
+            ? "Live barcode scans received directly over RS-232 / USB-Serial."
+            : "All connected browsers/phones receive live barcode scans simultaneously, even in <strong>Monitor (Read-Only)</strong> mode."}</p>
           <div class="card" style="background:var(--surface-alt);margin:10px 0 0;padding:12px;">
             <div class="small muted">Latest Barcode</div>
             <div style="font-size:20px;font-weight:700;font-family:monospace;margin-top:4px;word-break:break-all;">
@@ -391,17 +456,19 @@
   function bindOverview() {
     $("btn-ov-broker").onclick = openConnectModal;
     $("btn-query-voi").onclick = async () => {
-      toast(`Querying VOI on Port ${state.port}...`, "info");
-      const res = await mqttClient.queryDeviceInfo(state.port);
+      toast("Querying VOI (QRYSYS)...", "info");
+      const res = await activeTransport().queryDeviceInfo(state.port);
       toast(res.ok ? "VOI device info updated" : (res.error || "QRYSYS failed"), res.ok ? "ok" : "err");
       renderPage();
     };
     $("btn-broker-toggle").onclick = () => {
       if (state.status?.brokerConnected) {
         requestDisconnect();
-      } else if (mqttClient.config && mqttClient.config.host) {
-        toast(`Connecting to wss://${mqttClient.config.host}:${mqttClient.config.port}${mqttClient.config.path}...`, "info");
+      } else if (activeMode === "mqtt" && mqttClient.config && mqttClient.config.host) {
+        const scheme = mqttClient.config.useTls !== false ? "wss" : "ws";
+        toast(`Connecting to ${scheme}://${mqttClient.config.host}:${mqttClient.config.port}${mqttClient.config.path}...`, "info");
         mqttClient.connect(mqttClient.config);
+        checkAiAvailability(false);
       } else {
         openConnectModal();
       }
@@ -417,9 +484,9 @@
       .filter((p) => !Number.isNaN(p));
   }
 
-  function performDisconnect() {
-    mqttClient.disconnect(true);
-    toast("Disconnected from MQTT broker", "info");
+  async function performDisconnect() {
+    await activeTransport().disconnect(true);
+    toast(activeMode === "serial" ? "Disconnected from serial port" : "Disconnected from MQTT broker", "info");
   }
 
   function requestDisconnect() {
@@ -752,12 +819,18 @@
         case "F2": out.push(...data.slice(ptr, ptr + n)); if (h1) out.push(String.fromCharCode(h1)); ptr = Math.min(data.length, ptr + n); break;
         case "F3": { const i = data.indexOf(String.fromCharCode(h1), ptr); if (i !== -1) { out.push(...data.slice(ptr, i)); if (h2) out.push(String.fromCharCode(h2)); ptr = i; } break; }
         case "F4": for (let i = 0; i < n; i++) out.push(String.fromCharCode(h1)); break;
+        case "E9": { const t = Math.max(0, (data.length - ptr) - n); out.push(...data.slice(ptr, ptr + t)); ptr = data.length; break; }
+        case "B3": out.push(..."[Symbology]"); break;
+        case "B4": out.push(...String(data.length)); break;
         case "F5": ptr = Math.min(data.length, ptr + n); break;
         case "F6": ptr = Math.max(0, ptr - n); break;
         case "F7": ptr = 0; break;
         case "EA": ptr = Math.max(0, data.length - 1); break;
         case "F8": { const i = data.indexOf(String.fromCharCode(h1), ptr); if (i !== -1) ptr = i; break; }
-        case "E9": { const t = Math.max(0, (data.length - ptr) - n); out.push(...data.slice(ptr, ptr + t)); ptr = data.length; break; }
+        case "F9": { const i = data.lastIndexOf(String.fromCharCode(h1), ptr); if (i !== -1) ptr = i; break; }
+        case "E6": { const ch = String.fromCharCode(h1); for (let i = ptr; i < data.length; i++) { if (data[i] !== ch) { ptr = i; break; } } break; }
+        case "E7": { const ch = String.fromCharCode(h1); for (let i = Math.min(ptr, data.length - 1); i >= 0; i--) { if (data[i] !== ch) { ptr = i; break; } } break; }
+        case "FB": { const ch = String.fromCharCode(h1); const tail = data.slice(ptr).filter((c) => c !== ch); data.splice(ptr, data.length - ptr, ...tail); break; }
         case "B0": { const i = data.join("").indexOf(st.str1 || "", ptr); if (i !== -1) ptr = i; break; }
         case "B1": { const i = data.join("").lastIndexOf(st.str1 || "", ptr); if (i !== -1) ptr = i; break; }
         case "BA": { const tail = data.slice(ptr).join(""); const f = st.str1 || ""; const r = st.str2 || ""; if (f) { const rep = n === 0 ? tail.split(f).join(r) : tail.replace(f, r); data.splice(ptr, data.length - ptr, ...Array.from(rep)); } break; }
@@ -767,24 +840,165 @@
     return out.map((c) => { const k = c.charCodeAt(0); return (k < 32 || k > 126) ? `%${k.toString(16).toUpperCase().padStart(2, "0")}` : c; }).join("");
   }
 
-  function buildDfmPayload(steps) {
+  function buildDfmPayload(steps, includeHeader = true) {
     if (!steps.length) return "";
-    let body = "069999999999";
+    let body = includeHeader ? "069999999999" : "";
     for (const st of steps) {
       const h1 = (st.hex1 || "00").toUpperCase().padStart(2, "0").slice(-2);
       const h2 = (st.hex2 || "00").toUpperCase().padStart(2, "0").slice(-2);
       const n2 = String(Math.max(0, parseInt(st.num, 10) || 0)).padStart(2, "0");
       body += st.code;
-      if (st.code === "F1" || st.code === "F8") body += h1;
+      if (["F1", "F8", "F9", "E6", "E7"].includes(st.code)) body += h1;
       else if (st.code === "F2") body += n2 + h1;
       else if (st.code === "F3") body += h1 + h2;
       else if (st.code === "F4") body += h1 + n2;
-      else if (st.code === "F5" || st.code === "F6" || st.code === "E9") body += n2;
+      else if (["F5", "F6", "E9"].includes(st.code)) body += n2;
+      else if (st.code === "FB") body += "01" + h1;
       else if (st.code === "B0" || st.code === "B1") { const hx = asciiToHex(st.str1 || ""); body += String(hx.length / 2).padStart(4, "0") + hx; }
       else if (st.code === "BA") { const s1 = asciiToHex(st.str1 || ""), s2 = asciiToHex(st.str2 || ""); body += n2 + String(s1.length / 2).padStart(2, "0") + s1 + String(s2.length / 2).padStart(2, "0") + s2; }
       else if (st.code === "E4") body += "02" + h1 + h2;
     }
     return body;
+  }
+
+  function parseDfmHexToSteps(rawHex) {
+    let hex = String(rawHex || "")
+      .replace(/```[a-z]*\s*/gi, "")
+      .replace(/```/g, "")
+      .replace(/\s+/g, "")
+      .toUpperCase();
+    // Strip optional DFMADD / 069999999999 header if returned by AI
+    hex = hex.replace(/^DFMADD/i, "").replace(/^069999999999/, "");
+    const steps = [];
+    let i = 0;
+    const take = (len) => {
+      if (i + len > hex.length) throw new Error("Unexpected end of hex command");
+      const s = hex.slice(i, i + len);
+      i += len;
+      return s;
+    };
+    const known = new Set(window.VOI_PARAMS.dfmCommands.map((c) => c.code));
+
+    while (i + 2 <= hex.length) {
+      const code = take(2);
+      if (!known.has(code)) break;
+
+      if (["F1", "F8", "F9", "E6", "E7"].includes(code)) {
+        steps.push({ code, hex1: take(2) });
+      } else if (code === "F2") {
+        steps.push({ code, num: parseInt(take(2), 10) || 0, hex1: take(2) });
+      } else if (code === "F3") {
+        steps.push({ code, hex1: take(2), hex2: take(2) });
+      } else if (code === "F4") {
+        steps.push({ code, hex1: take(2), num: parseInt(take(2), 10) || 0 });
+      } else if (["F5", "F6", "E9"].includes(code)) {
+        steps.push({ code, num: parseInt(take(2), 10) || 0 });
+      } else if (["F7", "EA", "B3", "B4"].includes(code)) {
+        steps.push({ code });
+      } else if (code === "FB") {
+        const cnt = parseInt(take(2), 10) || 1;
+        for (let k = 0; k < cnt; k++) steps.push({ code: "FB", hex1: take(2) });
+      } else if (code === "B0" || code === "B1") {
+        const len = parseInt(take(4), 10) || 0;
+        steps.push({ code, str1: hexToAscii(take(len * 2)) });
+      } else if (code === "BA") {
+        const num = parseInt(take(2), 10) || 0;
+        const fLen = parseInt(take(2), 10) || 0;
+        const str1 = hexToAscii(take(fLen * 2));
+        const rLen = parseInt(take(2), 10) || 0;
+        const str2 = rLen > 0 ? hexToAscii(take(rLen * 2)) : "";
+        steps.push({ code, num, str1, str2 });
+      } else if (code === "E4") {
+        const total = parseInt(take(2), 10) || 2;
+        const pairs = Math.max(1, Math.floor(total / 2));
+        for (let p = 0; p < pairs; p++) {
+          steps.push({ code: "E4", hex1: take(2), hex2: take(2) });
+        }
+      }
+    }
+    return steps;
+  }
+
+  async function checkAiAvailability(showToast = false) {
+    state.dfmAiStatus = "checking";
+    if (state.page === "formatting") renderPage();
+
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 3500) : null;
+    try {
+      await fetch(AI_PROXY_URL, {
+        method: "HEAD",
+        mode: "no-cors",
+        cache: "no-store",
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      state.dfmAiStatus = "online";
+      if (showToast) toast("AI Data Formatter is online", "ok");
+    } catch (_) {
+      state.dfmAiStatus = "offline";
+      if (showToast) toast("AI Data Formatter unreachable (no internet)", "info");
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (state.page === "formatting") renderPage();
+    }
+  }
+
+  async function generateDfmWithAi() {
+    if (state.dfmAiStatus !== "online") {
+      toast("AI Assistant is offline (no internet connection)", "err");
+      return;
+    }
+    const promptText = (state.dfmAiPrompt || "").trim();
+    if (!promptText) {
+      toast("Describe the formatting rule you want first", "info");
+      return;
+    }
+    state.dfmAiBusy = true;
+    state.dfmAiResult = "Consulting AI...";
+    renderPage();
+
+    try {
+      if (!state.dfmManualCache) {
+        const manualRes = await fetch(AI_MANUAL_URL);
+        if (!manualRes.ok) throw new Error(`Failed loading cheatsheet (HTTP ${manualRes.status})`);
+        state.dfmManualCache = await manualRes.text();
+      }
+      const systemInstruction =
+        "You are an expert programming assistant for industrial code scanners. " +
+        "Here is the strict syntax cheat sheet extracted from the device manual:\n\n" +
+        state.dfmManualCache +
+        "\n\nTranslate the user's natural language request into the exact command string. " +
+        "Output ONLY the final command string.";
+
+      const res = await fetch(AI_PROXY_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: `${systemInstruction}\n\nUser Request: ${promptText}` }] }],
+          generationConfig: { temperature: 0.0 },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+
+      const generated = (data?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
+      if (!generated) throw new Error("AI returned an empty response");
+      state.dfmAiResult = generated;
+
+      const parsedSteps = parseDfmHexToSteps(generated);
+      if (parsedSteps.length > 0) {
+        state.dfmSteps = parsedSteps;
+        toast(`AI generated ${parsedSteps.length} step(s) — review simulation then click Send Sequence`, "ok");
+      } else {
+        toast("AI returned command string, but could not parse into steps", "err");
+      }
+    } catch (err) {
+      state.dfmAiResult = `Error: ${err.message}`;
+      toast(`AI Assistant error: ${err.message}`, "err");
+    } finally {
+      state.dfmAiBusy = false;
+      renderPage();
+    }
   }
 
   function renderFormatting() {
@@ -798,6 +1012,14 @@
       const inputs = (meta?.fields || []).map((f) => `<div class="field" style="min-width:110px;flex:1;"><label>${esc(f.label)}</label><input type="${f.k==="num"?"number":"text"}" class="dfm-input" data-idx="${idx}" data-key="${f.k}" value="${esc(st[f.k] ?? f.def)}" /></div>`).join("");
       return `<div class="dfm-step"><div class="dfm-step-header"><strong>#${idx+1} ${esc(meta?.label || st.code)}</strong><div style="display:flex;gap:4px;"><button class="btn btn-secondary btn-sm dfm-up" data-idx="${idx}">&#8593;</button><button class="btn btn-secondary btn-sm dfm-dn" data-idx="${idx}">&#8595;</button><button class="btn btn-secondary btn-sm dfm-rm" data-idx="${idx}">&times;</button></div></div>${inputs ? `<div class="dfm-controls">${inputs}</div>` : ""}</div>`;
     }).join("");
+    const hexBody = buildDfmPayload(state.dfmSteps, false);
+    const aiOnline = state.dfmAiStatus === "online";
+    const aiChecking = state.dfmAiStatus === "checking";
+    const aiBadge = aiOnline
+      ? `<span class="pill pill-ok">Online</span>`
+      : (aiChecking
+        ? `<span class="pill pill-neutral">Checking...</span>`
+        : `<span class="pill pill-warn">Offline &mdash; No Internet</span>`);
 
     return `
       <div class="page-header">
@@ -822,17 +1044,36 @@
       </div>
       <div class="card">
         <div class="card-title"><span>Data Format Sequence (<code>DFM</code>)</span><label class="switch"><input type="checkbox" id="dfm-ena" ${dfmEna?"checked":""} ${dis} /><span class="slider"></span></label></div>
+
+        <div class="ai-box ${aiOnline ? "" : "ai-offline"}">
+          <div class="ai-box-header">
+            <span class="ai-box-title">&#10024; AI Data Formatting Assistant</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              ${aiBadge}
+              ${!aiOnline ? `<button class="btn btn-secondary btn-sm" id="dfm-ai-recheck" ${aiChecking ? "disabled" : ""}>Recheck</button>` : ""}
+            </div>
+          </div>
+          <div class="ai-row">
+            <textarea id="dfm-ai-prompt" ${!aiOnline ? "disabled" : ""} placeholder="${aiOnline ? "e.g., Send the first 3 characters and follow it with a NUL character" : "AI Assistant unavailable — no internet connection to voi-formatter.wsaiho.com"}">${esc(state.dfmAiPrompt)}</textarea>
+            <div class="ai-side">
+              <button class="btn btn-primary" id="dfm-ai-btn" ${(!aiOnline || state.dfmAiBusy) ? "disabled" : ""}>${state.dfmAiBusy ? "Generating..." : "AI Generate"}</button>
+              <input type="text" id="dfm-ai-result" value="${esc(state.dfmAiResult)}" readonly placeholder="AI command output..." style="font-family:monospace;font-size:12px;" />
+            </div>
+          </div>
+        </div>
+
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
           <select id="dfm-add-select" style="flex:1;min-width:220px;">${cmdOptions}</select>
           <button class="btn btn-secondary" id="dfm-add-btn">+ Add Step</button>
           <button class="btn btn-primary controller-only" id="dfm-send-btn" ${dis}>Send Sequence</button>
           <button class="btn btn-secondary controller-only" id="dfm-clear-btn" ${dis}>Clear on Device</button>
         </div>
-        ${stepHtml || '<p class="muted small">No formatting steps added yet.</p>'}
+        ${stepHtml || '<p class="muted small">No formatting steps added yet. Use the AI Assistant above or click + Add Step.</p>'}
         <div class="grid-2" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
           <div class="field"><label>Simulator Test Input</label><input type="text" id="dfm-test-in" value="${esc(state.dfmTestInput)}" /></div>
           <div class="field"><label>Simulated Output</label><input type="text" id="dfm-test-out" value="${esc(simulateDfm(state.dfmTestInput, state.dfmSteps))}" readonly /></div>
         </div>
+        ${hexBody ? `<div class="dfm-hex-bar" id="dfm-hex-bar"><strong>Generated DFM Hex:</strong> <code>069999999999${esc(hexBody)}</code></div>` : ""}
       </div>
     `;
   }
@@ -840,6 +1081,10 @@
   function bindFormatting() {
     $("btn-ascii-ref").onclick = () => $("ascii-modal").classList.remove("hidden");
     $("btn-sync-fmt").onclick = () => syncGroup("formatting");
+    $("dfm-ai-prompt").oninput = (e) => { state.dfmAiPrompt = e.target.value; };
+    $("dfm-ai-btn").onclick = generateDfmWithAi;
+    const recheckBtn = $("dfm-ai-recheck");
+    if (recheckBtn) recheckBtn.onclick = () => checkAiAvailability(true);
     const sendCpr = () => { const e = $("cpr-ena").checked ? "1" : "0"; const h = asciiToHex($("cpr-set").value); setValLocal("CPR", "ENA", e); setValLocal("CPR", "SET", h); sendCmd(`CPRENA${e},SET${h}`); };
     $("cpr-ena").onchange = sendCpr; $("cpr-set").onchange = sendCpr;
     const sendCsu = () => { const e = $("csu-ena").checked ? "1" : "0"; const h = asciiToHex($("csu-set").value); setValLocal("CSU", "ENA", e); setValLocal("CSU", "SET", h); sendCmd(`CSUENA${e},SET${h}`); };
@@ -852,19 +1097,27 @@
       const step = { code }; (meta?.fields || []).forEach((f) => { step[f.k] = f.def; });
       state.dfmSteps.push(step); renderPage();
     };
-    document.querySelectorAll(".dfm-input").forEach((el) => { el.oninput = () => { state.dfmSteps[parseInt(el.dataset.idx, 10)][el.dataset.key] = el.value; $("dfm-test-out").value = simulateDfm(state.dfmTestInput, state.dfmSteps); }; });
+    document.querySelectorAll(".dfm-input").forEach((el) => {
+      el.oninput = () => {
+        state.dfmSteps[parseInt(el.dataset.idx, 10)][el.dataset.key] = el.value;
+        $("dfm-test-out").value = simulateDfm(state.dfmTestInput, state.dfmSteps);
+        const bar = $("dfm-hex-bar");
+        if (bar) bar.innerHTML = `<strong>Generated DFM Hex:</strong> <code>${esc(buildDfmPayload(state.dfmSteps, true))}</code>`;
+      };
+    });
     document.querySelectorAll(".dfm-rm").forEach((b) => { b.onclick = () => { state.dfmSteps.splice(parseInt(b.dataset.idx, 10), 1); renderPage(); }; });
     document.querySelectorAll(".dfm-up").forEach((b) => { b.onclick = () => { const i = parseInt(b.dataset.idx, 10); if (i > 0) { [state.dfmSteps[i - 1], state.dfmSteps[i]] = [state.dfmSteps[i], state.dfmSteps[i - 1]]; renderPage(); } }; });
     document.querySelectorAll(".dfm-dn").forEach((b) => { b.onclick = () => { const i = parseInt(b.dataset.idx, 10); if (i < state.dfmSteps.length - 1) { [state.dfmSteps[i + 1], state.dfmSteps[i]] = [state.dfmSteps[i], state.dfmSteps[i + 1]]; renderPage(); } }; });
     $("dfm-test-in").oninput = (e) => { state.dfmTestInput = e.target.value; $("dfm-test-out").value = simulateDfm(state.dfmTestInput, state.dfmSteps); };
     $("dfm-send-btn").onclick = async () => {
-      const payload = buildDfmPayload(state.dfmSteps);
+      const payload = buildDfmPayload(state.dfmSteps, true);
       if (!payload) return toast("Add at least one formatting step first", "err");
       await sendCmd("DFMCLR0"); await sendCmd(`DFMADD${payload}`); await sendCmd("DFMENA1,USE0");
       setValLocal("DFM", "ENA", "1"); renderPage();
     };
     $("dfm-clear-btn").onclick = async () => {
-      state.dfmSteps = []; await sendCmd("DFMCLR0"); await sendCmd("DFMENA0"); setValLocal("DFM", "ENA", "0"); renderPage();
+      state.dfmSteps = []; state.dfmAiResult = "";
+      await sendCmd("DFMCLR0"); await sendCmd("DFMENA0"); setValLocal("DFM", "ENA", "0"); renderPage();
     };
   }
 
@@ -951,8 +1204,17 @@
         <div class="page-actions"><button class="btn btn-secondary controller-only" id="btn-sync-sys" ${dis}>Sync from Device</button></div>
       </div>
       <div class="card">
-        <div class="card-title"><span>RS-232 Communication Settings</span><span class="pill pill-warn">Locked in MQTT Mode</span></div>
-        <div class="alert alert-info" style="margin-bottom:0;">RS-232 baud/parity settings are locked so remote users cannot break the <strong>115200 8N1</strong> link with <code>ICDM-RX/TCP</code>.</div>
+        <div class="card-title">
+          <span>RS-232 Communication Settings</span>
+          ${activeMode === "serial"
+            ? `<span class="pill pill-ok">Direct Serial (${esc(state.status?.serialSummary || "COM / tty")})</span>`
+            : `<span class="pill pill-warn">Locked in MQTT Mode</span>`}
+        </div>
+        <div class="alert alert-info" style="margin-bottom:0;">
+          ${activeMode === "serial"
+            ? `Direct Web Serial mode is active. Serial framing is auto-detected on connect, and <code>232*</code> commands are unlocked in the Command Line.`
+            : `RS-232 baud/parity settings are locked so remote users cannot break the <strong>115200 8N1</strong> link with <code>ICDM-RX/TCP</code>.`}
+        </div>
       </div>
       <div class="grid-2">
         <div class="card">
@@ -1023,13 +1285,13 @@
   function bindActions() {
     $("act-save").onclick = doSaveSettings;
     $("act-load").onclick = async () => {
-      if (!confirm(`Restore saved custom defaults on Port ${state.port}?`)) return;
-      const res = await mqttClient.loadCustomDefaults(state.port);
+      if (!confirm("Restore saved custom defaults?")) return;
+      const res = await activeTransport().loadCustomDefaults(state.port);
       toast(res.ok ? "Custom defaults restored" : (res.error || "Restore failed"), res.ok ? "ok" : "err");
     };
     $("act-factory").onclick = async () => {
-      if (!confirm(`Restore FACTORY defaults on Port ${state.port}?`)) return;
-      const res = await mqttClient.restoreFactoryDefaults(state.port);
+      if (!confirm("Restore FACTORY defaults?")) return;
+      const res = await activeTransport().restoreFactoryDefaults(state.port);
       toast(res.ok ? "Factory defaults restored" : (res.error || "Factory reset failed"), res.ok ? "ok" : "err");
     };
   }
@@ -1039,7 +1301,7 @@
     const dis = roAttr();
     const logLines = state.logs.map(formatLogLine).join("");
     return `
-      <div class="page-header"><div><h1>Command Line & MQTT Traffic</h1><p>Send VOI framed commands or raw ASCII payloads to Port ${state.port}</p></div></div>
+      <div class="page-header"><div><h1>Command Line & Traffic</h1><p>Send VOI framed commands or raw ASCII payloads</p></div></div>
       <div class="card">
         <form id="cli-form" style="display:flex;flex-wrap:wrap;gap:8px;">
           <input type="text" id="cli-input" style="flex:1;min-width:200px;font-family:monospace;" placeholder="e.g. QRYSYS, 128*, SCNMOD0" ${dis} />
@@ -1051,13 +1313,13 @@
         </div>
         <div id="cli-response" class="card" style="margin-top:12px;margin-bottom:0;background:var(--surface-alt);font-family:monospace;font-size:12.5px;white-space:pre-wrap;">Ready.</div>
       </div>
-      <div class="card"><div class="card-title">Live MQTT Traffic Log</div><div id="cli-terminal" class="terminal">${logLines || '<div class="muted">No MQTT traffic yet...</div>'}</div></div>
+      <div class="card"><div class="card-title">Live Traffic Log</div><div id="cli-terminal" class="terminal">${logLines || '<div class="muted">No traffic yet...</div>'}</div></div>
     `;
   }
 
   function formatLogLine(e) {
     const cls = e.direction === "tx" ? "log-tx" : (e.direction === "err" ? "log-err" : "log-rx");
-    return `<div class="log-line ${cls}">[${esc(e.ts)}] ${e.direction.toUpperCase()} P${e.port} (${esc(e.topic)}): ${esc(e.preview)}</div>`;
+    return `<div class="log-line ${cls}">[${esc(e.ts)}] ${e.direction.toUpperCase()} (${esc(e.topic)}): ${esc(e.preview)}</div>`;
   }
 
   function appendCliLog(entry) {
@@ -1075,7 +1337,7 @@
       $("cli-response").textContent = "Sending...";
       if ($("cli-kind").value === "raw") {
         await triggerRaw(cmd);
-        $("cli-response").textContent = `Published raw payload: ${cmd}`;
+        $("cli-response").textContent = `Sent raw payload: ${cmd}`;
       } else {
         const res = await sendCmd(cmd, false);
         $("cli-response").textContent = res.ok ? (res.clean || res.body || "ACK") : (res.error || `Status: ${res.status}`);
@@ -1092,27 +1354,48 @@
     const rows = Object.entries(info).filter(([k]) => k !== "raw").map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join("");
     return `
       <div class="page-header">
-        <div><h1>Product Information</h1><p>VOI reader details from <code>QRYSYS</code> on Port ${state.port}</p></div>
+        <div><h1>Product Information</h1><p>VOI reader details from <code>QRYSYS</code></p></div>
         <div class="page-actions"><button class="btn btn-primary controller-only" id="btn-prod-refresh" ${dis}>Query QRYSYS</button></div>
       </div>
-      <div class="card"><div class="table-wrap"><table>${rows || `<tr><td class="muted">${info.raw ? esc(info.raw) : "Click Query QRYSYS (Controller mode) to load device details."}</td></tr>`}</table></div></div>
+      <div class="card"><div class="table-wrap"><table>${rows || `<tr><td class="muted">${info.raw ? esc(info.raw) : "Click Query QRYSYS to load device details."}</td></tr>`}</table></div></div>
     `;
   }
 
   function bindProduct() {
     $("btn-prod-refresh").onclick = async () => {
-      const res = await mqttClient.queryDeviceInfo(state.port);
+      const res = await activeTransport().queryDeviceInfo(state.port);
       toast(res.ok ? "Product info loaded" : (res.error || "QRYSYS failed"), res.ok ? "ok" : "err");
       renderPage();
     };
   }
 
   // ---------------- Connect Modal & Navigation ----------------
+  function setConnectTab(tab) {
+    const isSerial = tab === "serial";
+    $("conn-tab-mqtt").classList.toggle("active", !isSerial);
+    $("conn-tab-serial").classList.toggle("active", isSerial);
+    $("conn-panel-mqtt").classList.toggle("hidden", isSerial);
+    $("conn-panel-serial").classList.toggle("hidden", !isSerial);
+
+    if (isSerial) {
+      const supported = window.VoiSerialClient && window.VoiSerialClient.isSupported();
+      $("serial-unsupported-banner").classList.toggle("hidden", supported);
+      $("btn-serial-autodetect").disabled = !supported;
+      $("btn-serial-manual").disabled = !supported;
+      const savedSerial = window.VoiSerialHelpers?.loadSavedSerialConfig();
+      if (savedSerial) {
+        $("serial-baud").value = String(savedSerial.baudRate);
+        $("serial-stopbits").value = String(savedSerial.stopBits);
+      }
+    }
+  }
+
   function openConnectModal() {
     const saved = loadSavedConfig();
     $("conn-host").value = saved.host || "";
     $("conn-port").value = saved.port || 8084;
     $("conn-path").value = saved.path || "/mqtt";
+    $("conn-tls").checked = saved.useTls !== false;
     $("conn-user").value = saved.username || "";
     $("conn-pass").value = ""; // never persisted
     $("conn-operator").value = saved.operator || "";
@@ -1124,6 +1407,9 @@
     $("conn-spb-node").value = saved.spbNode || "DeviceMaster";
     $("conn-timeout").value = saved.timeoutSec || 5;
     $("conn-error").classList.add("hidden");
+    $("serial-error").classList.add("hidden");
+    $("serial-probe-status").classList.add("hidden");
+    setConnectTab(activeMode);
     $("connect-modal").classList.remove("hidden");
   }
 
@@ -1140,7 +1426,7 @@
 
     const autoMap = { trigger: "trigger", performance: "performance", roi: "roi", formatting: "formatting", matchcode: "matchcode", system: "system" };
     const grp = autoMap[page];
-    if (grp && isController() && !state.syncedPages.has(`${state.port}:${grp}`)) {
+    if (grp && isController() && !state.syncedPages.has(`${activeMode}:${state.port}:${grp}`)) {
       syncGroup(grp, true);
     }
   }
@@ -1157,7 +1443,11 @@
     $("btn-open-connect").onclick = openConnectModal;
     $("close-connect-modal").onclick = () => $("connect-modal").classList.add("hidden");
 
-    // Lock banner controls
+    // Connect modal tab switching
+    $("conn-tab-mqtt").onclick = () => setConnectTab("mqtt");
+    $("conn-tab-serial").onclick = () => setConnectTab("serial");
+
+    // Lock banner controls (MQTT mode)
     $("btn-claim-control").onclick = () => mqttClient.claimControl(false);
     $("btn-force-takeover").onclick = () => {
       const who = state.status?.lockHolder?.operator || "the current controller";
@@ -1188,7 +1478,7 @@
         const dirtyPorts = getDirtyPorts();
         let allOk = true;
         for (const p of dirtyPorts) {
-          const res = await mqttClient.saveSettingsOnDevice(p);
+          const res = await activeTransport().saveSettingsOnDevice(p);
           if (!res.ok) {
             allOk = false;
             toast(`Failed to save Port ${p}: ${res.error || "error"}`, "err");
@@ -1205,14 +1495,15 @@
       }
     };
 
-    // Connect form
-    $("connect-form").onsubmit = (e) => {
+    // MQTT Connect form
+    $("connect-form").onsubmit = async (e) => {
       e.preventDefault();
+      const useTls = $("conn-tls").checked;
       const cfg = {
         host: $("conn-host").value.trim(),
-        port: parseInt($("conn-port").value, 10) || 8084,
+        port: parseInt($("conn-port").value, 10) || (useTls ? 8084 : 9001),
         path: $("conn-path").value.trim() || "/mqtt",
-        useTls: true,
+        useTls,
         username: $("conn-user").value.trim(),
         password: $("conn-pass").value, // memory only!
         operator: $("conn-operator").value.trim(),
@@ -1225,13 +1516,89 @@
         timeoutSec: parseFloat($("conn-timeout").value) || 5,
       };
       if (!cfg.host) {
-        $("conn-error").textContent = "Please enter the EMQX broker hostname.";
+        $("conn-error").textContent = "Please enter the broker hostname or IP.";
         $("conn-error").classList.remove("hidden");
         return;
       }
+      if (activeMode === "serial") await serialClient.disconnect(false);
+      activeMode = "mqtt";
       saveNonSecretConfig(cfg);
-      toast(`Connecting to wss://${cfg.host}:${cfg.port}${cfg.path}...`, "info");
+      const scheme = useTls ? "wss" : "ws";
+      toast(`Connecting to ${scheme}://${cfg.host}:${cfg.port}${cfg.path}...`, "info");
       mqttClient.connect(cfg);
+      checkAiAvailability(false);
+    };
+
+    // Direct Serial: Auto-Detect & Connect
+    $("btn-serial-autodetect").onclick = async () => {
+      $("serial-error").classList.add("hidden");
+      const statusBox = $("serial-probe-status");
+      const autoBtn = $("btn-serial-autodetect");
+      const abortBtn = $("btn-serial-abort");
+      try {
+        const port = await serialClient.requestPort();
+        if (activeMode === "mqtt") mqttClient.disconnect(false);
+        activeMode = "serial";
+        state.port = 1;
+
+        serialAbortCtrl = new AbortController();
+        autoBtn.disabled = true;
+        abortBtn.classList.remove("hidden");
+        statusBox.classList.remove("hidden");
+        statusBox.textContent = "Starting serial auto-detection...";
+
+        const res = await serialClient.autoDetectAndConnect(port, {
+          signal: serialAbortCtrl.signal,
+          onProgress: ({ baudRate, stopBits, attempt, total }) => {
+            statusBox.textContent = `Probing ${baudRate} baud, 8N${stopBits} (${attempt}/${total})...`;
+          },
+        });
+
+        if (res.ok) {
+          toast(`Connected via Serial (${res.baudRate} 8N${res.stopBits})`, "ok");
+          checkAiAvailability(false);
+        } else if (res.reason === "ABORTED") {
+          statusBox.textContent = "Auto-detection canceled.";
+        } else {
+          $("serial-error").textContent = res.error || "No VOI reader responded during auto-detection.";
+          $("serial-error").classList.remove("hidden");
+          statusBox.classList.add("hidden");
+        }
+      } catch (err) {
+        if (err && err.name !== "NotFoundError") {
+          $("serial-error").textContent = err.message || String(err);
+          $("serial-error").classList.remove("hidden");
+        }
+      } finally {
+        serialAbortCtrl = null;
+        autoBtn.disabled = false;
+        abortBtn.classList.add("hidden");
+      }
+    };
+
+    $("btn-serial-abort").onclick = () => {
+      if (serialAbortCtrl) serialAbortCtrl.abort();
+    };
+
+    // Direct Serial: Manual Connect
+    $("btn-serial-manual").onclick = async () => {
+      $("serial-error").classList.add("hidden");
+      const baudRate = parseInt($("serial-baud").value, 10) || 115200;
+      const stopBits = parseInt($("serial-stopbits").value, 10) || 1;
+      try {
+        const port = await serialClient.requestPort();
+        if (activeMode === "mqtt") mqttClient.disconnect(false);
+        activeMode = "serial";
+        state.port = 1;
+        await serialClient.connectManual(port, { baudRate, stopBits });
+        toast(`Connected via Serial (${baudRate} 8N${stopBits})`, "ok");
+        checkAiAvailability(false);
+      } catch (err) {
+        if (err && err.name !== "NotFoundError") {
+          $("serial-error").textContent = err.message || String(err);
+          $("serial-error").classList.remove("hidden");
+        }
+      }
     };
 
     renderPage();
