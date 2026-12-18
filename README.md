@@ -1,4 +1,6 @@
-# VOI MQTT Remote Configurator — Pure Static (GitHub Pages Ready)
+# VOI MQTT Remote Configurator — Pure Static 
+
+https://wsaihopfsg.github.io/voi_mqtt_config/
 
 Zero-backend, pure HTML/CSS/JS web application for configuring Pepperl+Fuchs **VOI1000 / VOI1100** RS-232 barcode readers connected via **ICDM-RX/TCP (`MQTT_ASCII 0.03`)** and **EMQX Serverless**.
 
