@@ -872,3 +872,38 @@ body.monitor-mode .controller-only {
 .ai-box.ai-offline .ai-box-title {
   color: var(--muted);
 }
+
+.ai-verify {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.ai-verify code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.06);
+}
+.ai-verify-testing {
+  background: var(--info-soft);
+  border: 1px solid #bae6fd;
+  color: #0369a1;
+}
+.ai-verify-ok {
+  background: var(--primary-soft);
+  border: 1px solid #a7f3d0;
+  color: var(--primary-dark);
+}
+.ai-verify-warn {
+  background: var(--warn-soft);
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+
