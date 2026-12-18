@@ -21,6 +21,7 @@
     dfmAiResult: "",
     dfmAiBusy: false,
     dfmAiStatus: "checking", // "checking" | "online" | "offline"
+    dfmAiVerify: null, // { status: "testing"|"passed"|"mismatch"|"error", attempt, maxAttempts, expected, actual, note }
     dfmManualCache: null,
   };
 
@@ -943,6 +944,45 @@
     }
   }
 
+  function extractAiJson(rawText) {
+    const cleaned = String(rawText || "")
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    try {
+      const obj = JSON.parse(cleaned);
+      if (obj && typeof obj === "object" && typeof obj.command === "string") {
+        return {
+          command: obj.command.trim(),
+          expected_output: typeof obj.expected_output === "string" ? obj.expected_output : null,
+          reasoning: typeof obj.reasoning === "string" ? obj.reasoning.trim() : "",
+        };
+      }
+    } catch (_) {}
+    // Fallback: try extracting first JSON object substring
+    const m = cleaned.match(/\{[\s\S]*\}/);
+    if (m) {
+      try {
+        const obj = JSON.parse(m[0]);
+        if (obj && typeof obj === "object" && typeof obj.command === "string") {
+          return {
+            command: obj.command.trim(),
+            expected_output: typeof obj.expected_output === "string" ? obj.expected_output : null,
+            reasoning: typeof obj.reasoning === "string" ? obj.reasoning.trim() : "",
+          };
+        }
+      } catch (_) {}
+    }
+    return { command: cleaned, expected_output: null, reasoning: "" };
+  }
+
+  function describeDfmSteps(steps) {
+    return steps.map((st, idx) => {
+      const parts = Object.entries(st).filter(([k]) => k !== "code").map(([k, v]) => `${k}=${v}`);
+      return `#${idx + 1} ${st.code}${parts.length ? `(${parts.join(", ")})` : ""}`;
+    }).join(" -> ");
+  }
+
   async function generateDfmWithAi() {
     if (state.dfmAiStatus !== "online") {
       toast("AI Assistant is offline (no internet connection)", "err");
@@ -953,8 +993,19 @@
       toast("Describe the formatting rule you want first", "info");
       return;
     }
+
+    const MAX_ATTEMPTS = 3;
+    const testInput = state.dfmTestInput || "";
     state.dfmAiBusy = true;
     state.dfmAiResult = "Consulting AI...";
+    state.dfmAiVerify = {
+      status: "testing",
+      attempt: 1,
+      maxAttempts: MAX_ATTEMPTS,
+      expected: "",
+      actual: "",
+      note: "Generating sequence and running self-test...",
+    };
     renderPage();
 
     try {
@@ -963,37 +1014,165 @@
         if (!manualRes.ok) throw new Error(`Failed loading cheatsheet (HTTP ${manualRes.status})`);
         state.dfmManualCache = await manualRes.text();
       }
-      const systemInstruction =
-        "You are an expert programming assistant for industrial code scanners. " +
-        "Here is the strict syntax cheat sheet extracted from the device manual:\n\n" +
+
+      const systemText =
+        "You are an expert programming assistant for Pepperl+Fuchs VOI1x00 industrial barcode scanners.\n" +
+        "Here is the strict Data Formatting syntax cheat sheet extracted from the device manual:\n\n" +
         state.dfmManualCache +
-        "\n\nTranslate the user's natural language request into the exact command string. " +
-        "Output ONLY the final command string.";
+        "\n\nIMPORTANT SIMULATOR RULES (your output will be automatically parsed and tested in our simulator):\n" +
+        "1. Return ONLY a valid JSON object with keys: {\"command\": \"...\", \"expected_output\": \"...\", \"reasoning\": \"...\"}.\n" +
+        "2. \"command\" must be the exact DFM hex command string (e.g. \"069999999999F20300F40001\" or just the step hex like \"F20300F40001\").\n" +
+        "3. \"expected_output\" must be the EXACT output string produced when your rule is applied to the provided Simulator Test Input.\n" +
+        "4. Control / non-printable characters (ASCII < 0x20 or > 0x7E) are represented in expected_output as uppercase %XX hex (e.g. NUL=%00, CR=%0D, LF=%0A, TAB=%09).\n" +
+        "5. Note: In F1 xx, F2 nn xx, and F3 xx yy, a trailing hex byte of 00 means NO character is appended. To actually output a NUL (%00) character, use F4 00 01.\n" +
+        "6. B3 outputs \"[Symbology]\" and B4 outputs the decimal character length of the input.";
 
-      const res = await fetch(AI_PROXY_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: `${systemInstruction}\n\nUser Request: ${promptText}` }] }],
-          generationConfig: { temperature: 0.0 },
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+      const contents = [
+        {
+          role: "user",
+          parts: [{
+            text:
+              `User Formatting Rule: ${promptText}\n` +
+              `Simulator Test Input: ${JSON.stringify(testInput)}\n\n` +
+              `Generate the DFM command and the exact expected_output for this Simulator Test Input.`,
+          }],
+        },
+      ];
 
-      const generated = (data?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
-      if (!generated) throw new Error("AI returned an empty response");
-      state.dfmAiResult = generated;
+      let lastValidSteps = null;
+      let lastCommand = "";
+      let lastExpected = "";
+      let lastActual = "";
+      let lastParseErr = "";
+      let passed = false;
 
-      const parsedSteps = parseDfmHexToSteps(generated);
-      if (parsedSteps.length > 0) {
-        state.dfmSteps = parsedSteps;
-        toast(`AI generated ${parsedSteps.length} step(s) — review simulation then click Send Sequence`, "ok");
-      } else {
-        toast("AI returned command string, but could not parse into steps", "err");
+      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        state.dfmAiResult = attempt === 1
+          ? `Generating & self-testing (1/${MAX_ATTEMPTS})...`
+          : `Retrying another approach (${attempt}/${MAX_ATTEMPTS})...`;
+        state.dfmAiVerify = {
+          status: "testing",
+          attempt,
+          maxAttempts: MAX_ATTEMPTS,
+          expected: lastExpected,
+          actual: lastActual,
+          note: attempt === 1
+            ? `Generating & self-testing (attempt 1/${MAX_ATTEMPTS})...`
+            : `Self-test mismatch — trying a different approach (attempt ${attempt}/${MAX_ATTEMPTS})...`,
+        };
+        renderPage();
+
+        const res = await fetch(AI_PROXY_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            system_instruction: { parts: [{ text: systemText }] },
+            contents,
+            generationConfig: {
+              temperature: attempt === 1 ? 0.0 : 0.2,
+              responseMimeType: "application/json",
+            },
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+
+        const rawText = (data?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
+        if (!rawText) throw new Error("AI returned an empty response");
+
+        const parsedAi = extractAiJson(rawText);
+        lastCommand = parsedAi.command;
+        lastExpected = parsedAi.expected_output ?? "";
+        state.dfmAiResult = lastCommand;
+
+        let parsedSteps = [];
+        lastParseErr = "";
+        try {
+          parsedSteps = parseDfmHexToSteps(lastCommand);
+          if (!parsedSteps.length) lastParseErr = "Command could not be parsed into any valid DFM steps.";
+        } catch (parseErr) {
+          lastParseErr = parseErr.message || "Malformed DFM hex string.";
+        }
+
+        if (parsedSteps.length > 0) {
+          lastValidSteps = parsedSteps;
+          lastActual = simulateDfm(testInput, parsedSteps);
+        } else {
+          lastActual = "";
+        }
+
+        const isMatch = !lastParseErr && parsedSteps.length > 0 && parsedAi.expected_output !== null && lastActual === parsedAi.expected_output;
+        if (isMatch) {
+          state.dfmSteps = parsedSteps;
+          state.dfmAiVerify = {
+            status: "passed",
+            attempt,
+            maxAttempts: MAX_ATTEMPTS,
+            expected: parsedAi.expected_output,
+            actual: lastActual,
+            note: attempt === 1
+              ? `Self-test passed on attempt 1/${MAX_ATTEMPTS}`
+              : `Auto-corrected & passed on attempt ${attempt}/${MAX_ATTEMPTS}`,
+          };
+          passed = true;
+          toast(
+            attempt === 1
+              ? `Self-test passed (${parsedSteps.length} step${parsedSteps.length > 1 ? "s" : ""}) — review then click Send Sequence`
+              : `AI auto-fixed on attempt ${attempt}/${MAX_ATTEMPTS} and passed self-test`,
+            "ok"
+          );
+          break;
+        }
+
+        // If more attempts remain, feed the exact self-test result back to Gemini
+        if (attempt < MAX_ATTEMPTS) {
+          contents.push({ role: "model", parts: [{ text: rawText }] });
+          const diag = lastParseErr
+            ? `SELF-TEST FAILED (Parse Error): ${lastParseErr}`
+            : `SELF-TEST FAILED (Output Mismatch):\n` +
+              `- Simulator Test Input: ${JSON.stringify(testInput)}\n` +
+              `- Parsed Steps: ${describeDfmSteps(parsedSteps)}\n` +
+              `- Expected Output: ${JSON.stringify(parsedAi.expected_output)}\n` +
+              `- Actual Simulated Output: ${JSON.stringify(lastActual)}`;
+          contents.push({
+            role: "user",
+            parts: [{
+              text:
+                `${diag}\n\n` +
+                `Please diagnose why the actual simulated output did not match the expected output ` +
+                `(check cursor position, opcode parameters, hex ASCII values, F1/F2/F3 trailing 00 vs F4 00 01, or whether expected_output itself was miscalculated) ` +
+                `and try a different sequence/approach. Return ONLY the corrected JSON object.`,
+            }],
+          });
+        }
+      }
+
+      if (!passed) {
+        if (lastValidSteps && lastValidSteps.length > 0) {
+          state.dfmSteps = lastValidSteps;
+        }
+        state.dfmAiVerify = {
+          status: "mismatch",
+          attempt: MAX_ATTEMPTS,
+          maxAttempts: MAX_ATTEMPTS,
+          expected: lastExpected,
+          actual: lastActual,
+          note: lastParseErr
+            ? `Self-test failed after ${MAX_ATTEMPTS} attempts (${lastParseErr})`
+            : `Self-test still mismatched after ${MAX_ATTEMPTS} attempts — please review steps before sending`,
+        };
+        toast(`AI self-test still mismatched after ${MAX_ATTEMPTS} attempts — review simulation before sending`, "err");
       }
     } catch (err) {
       state.dfmAiResult = `Error: ${err.message}`;
+      state.dfmAiVerify = {
+        status: "error",
+        attempt: 0,
+        maxAttempts: MAX_ATTEMPTS,
+        expected: "",
+        actual: "",
+        note: err.message,
+      };
       toast(`AI Assistant error: ${err.message}`, "err");
     } finally {
       state.dfmAiBusy = false;
@@ -1021,6 +1200,20 @@
         ? `<span class="pill pill-neutral">Checking...</span>`
         : `<span class="pill pill-warn">Offline &mdash; No Internet</span>`);
 
+    const v = state.dfmAiVerify;
+    let aiVerifyHtml = "";
+    if (v) {
+      if (v.status === "testing") {
+        aiVerifyHtml = `<div class="ai-verify ai-verify-testing"><strong>Self-Testing:</strong> ${esc(v.note)}</div>`;
+      } else if (v.status === "passed") {
+        aiVerifyHtml = `<div class="ai-verify ai-verify-ok"><strong>&#10003; ${esc(v.note)}</strong><span>Output: <code>${esc(v.actual)}</code></span></div>`;
+      } else if (v.status === "mismatch") {
+        aiVerifyHtml = `<div class="ai-verify ai-verify-warn"><strong>&#9888; ${esc(v.note)}</strong>${v.expected !== "" || v.actual !== "" ? `<span>Expected: <code>${esc(v.expected)}</code> &middot; Simulated: <code>${esc(v.actual)}</code></span>` : ""}</div>`;
+      } else if (v.status === "error") {
+        aiVerifyHtml = `<div class="ai-verify ai-verify-warn"><strong>&#9888; Error:</strong> ${esc(v.note)}</div>`;
+      }
+    }
+
     return `
       <div class="page-header">
         <div><h1>Data Formatting</h1><p>Data Format Sequence Builder, Prefix, Suffix, and AIM ID</p></div>
@@ -1043,10 +1236,11 @@
           <div class="ai-row">
             <textarea id="dfm-ai-prompt" ${!aiOnline ? "disabled" : ""} placeholder="${aiOnline ? "e.g., Send the first 3 characters and follow it with a NUL character" : "AI Assistant unavailable — no internet connection to voi-formatter.wsaiho.com"}">${esc(state.dfmAiPrompt)}</textarea>
             <div class="ai-side">
-              <button class="btn btn-primary" id="dfm-ai-btn" ${(!aiOnline || state.dfmAiBusy) ? "disabled" : ""}>${state.dfmAiBusy ? "Generating..." : "AI Generate"}</button>
+              <button class="btn btn-primary" id="dfm-ai-btn" ${(!aiOnline || state.dfmAiBusy) ? "disabled" : ""}>${state.dfmAiBusy ? `Testing (${v?.attempt || 1}/${v?.maxAttempts || 3})...` : "AI Generate"}</button>
               <input type="text" id="dfm-ai-result" value="${esc(state.dfmAiResult)}" readonly placeholder="AI command output..." style="font-family:monospace;font-size:12px;" />
             </div>
           </div>
+          ${aiVerifyHtml}
         </div>
 
         <div class="grid-2" style="margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--border);">
