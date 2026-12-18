@@ -16,7 +16,7 @@
     syncedPages: new Set(),
     values: {},
     dfmSteps: [],
-    dfmTestInput: "65756931199",
+    dfmTestInput: "ABcde 123$456876%789035bc8",
     dfmAiPrompt: "",
     dfmAiResult: "",
     dfmAiBusy: false,
