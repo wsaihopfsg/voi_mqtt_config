@@ -689,6 +689,7 @@
 
   // 4. TRIGGER MODE
   let lastOrtNonZero = 3000;
+  let lastSenIstNonZero = 200;
 
   function renderTrigger() {
     const dis = roAttr();
@@ -705,6 +706,8 @@
     if (ort > 0) lastOrtNonZero = ort;
 
     const senIst = parseInt(getVal("SEN", "IST", "200"), 10) || 0;
+    const senIstEnabled = senIst > 0;
+    if (senIst > 0) lastSenIstNonZero = senIst;
     const senTrg = getVal("SEN", "TRG", "2");
     const senLvl = getVal("SEN", "LVL", "2");
     const senIrl = getVal("SEN", "IRL", "2");
@@ -759,12 +762,35 @@
 
     const senCardHtml = showSen ? `
       <div class="card">
-        <div class="card-title"><span>Sense Mode Sensitivity (<code>SEN</code>)</span></div>
-        <div class="grid-4">
-          <div class="field"><label>Image Stabilization (ms)</label><input type="number" id="trg-sen-ist" min="0" max="3000" value="${senIst}" ${dis} /></div>
-          <div class="field"><label>Trigger Source</label><select id="trg-sen-trg" ${dis}><option value="0" ${senTrg==="0"?"selected":""}>Image Change</option><option value="1" ${senTrg==="1"?"selected":""}>IR Proximity</option><option value="2" ${senTrg==="2"?"selected":""}>Both</option></select></div>
-          <div class="field"><label>Image Sensitivity (1-20)</label><input type="number" id="trg-sen-lvl" min="1" max="20" value="${esc(senLvl)}" ${dis} /></div>
-          <div class="field"><label>IR Sensitivity (1-10)</label><input type="number" id="trg-sen-irl" min="1" max="10" value="${esc(senIrl)}" ${dis} /></div>
+        <div class="card-title"><span>Sensitivity (<code>SEN</code>)</span></div>
+        <p class="muted small" style="margin:0 0 10px;">Specify how sensitively the scanner responds to changes in captured images or IR proximity, and how long it adapts to ambient light after a decode.</p>
+        <div class="grid-2" style="align-items:center;margin-bottom:12px;">
+          <div class="switch-row">
+            <span>Image stabilization timeout</span>
+            <label class="switch"><input type="checkbox" id="trg-sen-ist-ena" ${senIstEnabled ? "checked" : ""} ${dis} /><span class="slider"></span></label>
+          </div>
+          ${senIstEnabled ? `
+            <div class="field">
+              <label>Image stabilization timeout value (ms)</label>
+              <input type="number" id="trg-sen-ist" min="1" max="3000" value="${senIst}" ${dis} />
+            </div>
+          ` : `<div class="small muted">Disabled (<code>0</code> ms)</div>`}
+        </div>
+        <div class="grid-3" style="align-items:end;">
+          <div class="field">
+            <label>Trigger Source (<code>SENTRG</code>)</label>
+            <div class="seg-group">
+              <button class="seg-btn ${senTrg === "0" ? "active" : ""}" data-sentrg="0" ${dis}>Image Change</button>
+              <button class="seg-btn ${senTrg === "1" ? "active" : ""}" data-sentrg="1" ${dis}>IR Proximity</button>
+              <button class="seg-btn ${senTrg === "2" ? "active" : ""}" data-sentrg="2" ${dis}>Both</button>
+            </div>
+          </div>
+          ${(senTrg === "0" || senTrg === "2") ? `
+            <div class="field"><label>Image change sensitivity (1&ndash;20)</label><input type="number" id="trg-sen-lvl" min="1" max="20" value="${esc(senLvl)}" ${dis} /></div>
+          ` : ""}
+          ${(senTrg === "1" || senTrg === "2") ? `
+            <div class="field"><label>IR proximity sensitivity (1&ndash;10)</label><input type="number" id="trg-sen-irl" min="1" max="10" value="${esc(senIrl)}" ${dis} /></div>
+          ` : ""}
         </div>
       </div>
     ` : "";
@@ -847,14 +873,35 @@
       $("trg-rrd-ena").onchange = sendRrd; $("trg-rrd-dur").onchange = sendRrd; $("trg-rrd-ren").onchange = sendRrd;
     }
 
-    if ($("trg-sen-ist")) {
-      const sendSen = () => {
-        const ist = $("trg-sen-ist").value || "200"; const trg = $("trg-sen-trg").value;
-        const lvl = $("trg-sen-lvl").value || "2"; const irl = $("trg-sen-irl").value || "2";
+    if ($("trg-sen-ist-ena")) {
+      const sendSen = (override = {}) => {
+        const ist = override.ist !== undefined ? String(override.ist) : getVal("SEN", "IST", "200");
+        const trg = override.trg !== undefined ? String(override.trg) : getVal("SEN", "TRG", "2");
+        const lvl = $("trg-sen-lvl") ? ($("trg-sen-lvl").value || "2") : getVal("SEN", "LVL", "2");
+        const irl = $("trg-sen-irl") ? ($("trg-sen-irl").value || "2") : getVal("SEN", "IRL", "2");
         setValLocal("SEN", "IST", ist); setValLocal("SEN", "TRG", trg); setValLocal("SEN", "LVL", lvl); setValLocal("SEN", "IRL", irl);
         sendCmd(`SENIST${ist},TRG${trg},LVL${lvl},IRL${irl}`);
       };
-      ["trg-sen-ist", "trg-sen-trg", "trg-sen-lvl", "trg-sen-irl"].forEach((id) => { $(id).onchange = sendSen; });
+      $("trg-sen-ist-ena").onchange = (e) => {
+        const val = e.target.checked ? Math.max(1, lastSenIstNonZero || 200) : 0;
+        sendSen({ ist: val });
+        renderPage();
+      };
+      if ($("trg-sen-ist")) {
+        $("trg-sen-ist").onchange = (e) => {
+          const val = Math.max(1, Math.min(3000, parseInt(e.target.value, 10) || 200));
+          lastSenIstNonZero = val;
+          sendSen({ ist: val });
+        };
+      }
+      document.querySelectorAll("[data-sentrg]").forEach((b) => {
+        b.onclick = () => {
+          sendSen({ trg: b.dataset.sentrg });
+          renderPage();
+        };
+      });
+      if ($("trg-sen-lvl")) $("trg-sen-lvl").onchange = () => sendSen();
+      if ($("trg-sen-irl")) $("trg-sen-irl").onchange = () => sendSen();
     }
   }
 
