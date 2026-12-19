@@ -688,11 +688,22 @@
   }
 
   // 4. TRIGGER MODE
+  let lastOrtNonZero = 3000;
+
   function renderTrigger() {
     const dis = roAttr();
     const mode = getVal("SCN", "MOD", "2");
+    const isLevel = mode === "0";
+    const showOrt = mode === "0" || mode === "2" || mode === "4";
+    const showSen = mode === "2";
+    const showRrd = mode === "2" || mode === "3" || mode === "4" || mode === "7";
+
     const tce = getVal("SCN", "TCE", "0") === "1";
+    const tctAscii = hexToAscii(getVal("SCN", "TCT", ""));
     const ort = parseInt(getVal("ORT", "SET", "3000"), 10) || 0;
+    const ortEnabled = ort > 0;
+    if (ort > 0) lastOrtNonZero = ort;
+
     const senIst = parseInt(getVal("SEN", "IST", "200"), 10) || 0;
     const senTrg = getVal("SEN", "TRG", "2");
     const senLvl = getVal("SEN", "LVL", "2");
@@ -702,39 +713,54 @@
     const rrdRen = getVal("RRD", "REN", "0") === "1";
     const modes = [["0","Level"],["2","Sense"],["3","Continuous"],["4","Pulse"],["7","Multi-Session"]];
 
-    return `
-      <div class="page-header">
-        <div><h1>Trigger Mode</h1><p>Scan mode, serial trigger commands, timeouts, and sensitivity</p></div>
-        <div class="page-actions">
-          <button class="btn btn-secondary controller-only" id="btn-sync-trigger" ${dis}>Sync from Device</button>
-          <button class="btn btn-primary controller-only" id="btn-trig-now" ${dis}>Trigger Scan (SCNTRG1)</button>
-        </div>
+    const levelSerialHtml = isLevel ? `
+      <div class="switch-row" style="margin-top:14px;">
+        <div><strong>Enable Serial Trigger Commands (<code>SCNTCE</code>)</strong><div class="small muted">Allows software Start Scan command over serial / MQTT</div></div>
+        <label class="switch"><input type="checkbox" id="trg-tce" ${tce ? "checked" : ""} ${dis} /><span class="slider"></span></label>
       </div>
+      ${tce ? `
+        <div class="field" style="margin-top:10px;max-width:360px;">
+          <label>Start Scan Command (<code>SCNTCT</code> &mdash; ASCII or %XX hex)</label>
+          <input type="text" id="trg-tct" value="${esc(tctAscii)}" placeholder="e.g. *T" ${dis} />
+        </div>
+      ` : ""}
+    ` : "";
+
+    const ortCardHtml = showOrt ? `
       <div class="card">
-        <div class="card-title">Scan Mode (<code>SCNMOD</code>)</div>
-        <div class="seg-group">${modes.map(([v, l]) => `<button class="seg-btn ${mode === v ? "active" : ""}" data-scnmod="${v}" ${dis}>${l}</button>`).join("")}</div>
-        <div class="switch-row" style="margin-top:14px;">
-          <div><strong>Enable Serial Trigger Commands (<code>SCNTCE</code>)</strong><div class="small muted">Allows remote ASCII start/stop commands (e.g., <code>*T</code> / <code>*P</code>)</div></div>
-          <label class="switch"><input type="checkbox" id="trg-tce" ${tce ? "checked" : ""} ${dis} /><span class="slider"></span></label>
-        </div>
-        <div style="margin-top:10px;"><button class="btn btn-secondary btn-sm controller-only" id="btn-preset-star-tp" ${dis}>Apply *T / *P Preset (Level + SCNTCE1 + *T/*P)</button></div>
-      </div>
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-title">Decode Session Timeout (<code>ORTSET</code>)</div>
-          <div class="field"><label>Timeout in ms (0 = disabled)</label><input type="number" id="trg-ort" min="0" max="3600000" value="${ort}" ${dis} /></div>
-        </div>
-        <div class="card">
-          <div class="card-title">Reread Timeout (<code>RRD</code>)</div>
-          <div class="switch-row"><span>Enable Reread Timeout</span><label class="switch"><input type="checkbox" id="trg-rrd-ena" ${rrdEna ? "checked" : ""} ${dis} /><span class="slider"></span></label></div>
-          <div class="grid-2" style="margin-top:8px;">
-            <div class="field"><label>Duration (ms)</label><input type="number" id="trg-rrd-dur" min="1" max="3600000" value="${esc(rrdDur)}" ${(!rrdEna || dis) ? "disabled" : ""} /></div>
-            <div class="switch-row" style="align-self:end;"><span>No Double Reading</span><label class="switch"><input type="checkbox" id="trg-rrd-ren" ${rrdRen ? "checked" : ""} ${(!rrdEna || dis) ? "disabled" : ""} /><span class="slider"></span></label></div>
+        <div class="card-title"><span>Timeout (<code>ORTSET</code>)</span></div>
+        <p class="muted small" style="margin:0 0 8px;">Set the maximum time a decode session continues during a scan attempt. When switched off, the timeout is infinite.</p>
+        <div class="alert alert-info" style="margin-bottom:8px;">To activate this parameter after a change, please press <strong>Save</strong> (Save settings on device).</div>
+        ${isLevel ? `<div class="alert alert-info" style="margin-bottom:10px;">This parameter is only needed when using <strong>Level Mode</strong> with a software trigger.</div>` : ""}
+        <div class="grid-2" style="align-items:center;">
+          <div class="switch-row">
+            <span>Decode session timeout</span>
+            <label class="switch"><input type="checkbox" id="trg-ort-ena" ${ortEnabled ? "checked" : ""} ${dis} /><span class="slider"></span></label>
           </div>
+          ${ortEnabled ? `
+            <div class="field">
+              <label>Decode session timeout value (ms)</label>
+              <input type="number" id="trg-ort" min="1" max="3600000" value="${ort}" ${dis} />
+            </div>
+          ` : `<div class="small muted">Infinite (<code>0</code> ms)</div>`}
         </div>
       </div>
+    ` : "";
+
+    const rrdCardHtml = showRrd ? `
       <div class="card">
-        <div class="card-title">Sense Mode Sensitivity (<code>SEN</code>)</div>
+        <div class="card-title"><span>Reread Timeout (<code>RRD</code>)</span></div>
+        <div class="switch-row"><span>Enable Reread Timeout</span><label class="switch"><input type="checkbox" id="trg-rrd-ena" ${rrdEna ? "checked" : ""} ${dis} /><span class="slider"></span></label></div>
+        <div class="grid-2" style="margin-top:8px;">
+          <div class="field"><label>Duration (ms)</label><input type="number" id="trg-rrd-dur" min="1" max="3600000" value="${esc(rrdDur)}" ${(!rrdEna || dis) ? "disabled" : ""} /></div>
+          <div class="switch-row" style="align-self:end;"><span>No Double Reading</span><label class="switch"><input type="checkbox" id="trg-rrd-ren" ${rrdRen ? "checked" : ""} ${(!rrdEna || dis) ? "disabled" : ""} /><span class="slider"></span></label></div>
+        </div>
+      </div>
+    ` : "";
+
+    const senCardHtml = showSen ? `
+      <div class="card">
+        <div class="card-title"><span>Sense Mode Sensitivity (<code>SEN</code>)</span></div>
         <div class="grid-4">
           <div class="field"><label>Image Stabilization (ms)</label><input type="number" id="trg-sen-ist" min="0" max="3000" value="${senIst}" ${dis} /></div>
           <div class="field"><label>Trigger Source</label><select id="trg-sen-trg" ${dis}><option value="0" ${senTrg==="0"?"selected":""}>Image Change</option><option value="1" ${senTrg==="1"?"selected":""}>IR Proximity</option><option value="2" ${senTrg==="2"?"selected":""}>Both</option></select></div>
@@ -742,36 +768,95 @@
           <div class="field"><label>IR Sensitivity (1-10)</label><input type="number" id="trg-sen-irl" min="1" max="10" value="${esc(senIrl)}" ${dis} /></div>
         </div>
       </div>
+    ` : "";
+
+    return `
+      <div class="page-header">
+        <div><h1>Trigger Mode</h1><p>Scan mode, software trigger settings, and mode-specific timeouts</p></div>
+        <div class="page-actions">
+          <button class="btn btn-secondary controller-only" id="btn-sync-trigger" ${dis}>Sync from Device</button>
+          ${isLevel ? `<button class="btn btn-primary controller-only" id="btn-trig-now" ${dis}>&#9654; Trigger</button>` : ""}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title"><span>Scan Mode (<code>SCNMOD</code>)</span></div>
+        <div class="seg-group">${modes.map(([v, l]) => `<button class="seg-btn ${mode === v ? "active" : ""}" data-scnmod="${v}" ${dis}>${l}</button>`).join("")}</div>
+        ${levelSerialHtml}
+      </div>
+      ${ortCardHtml}
+      ${senCardHtml}
+      ${rrdCardHtml}
     `;
   }
 
   function bindTrigger() {
     $("btn-sync-trigger").onclick = () => syncGroup("trigger");
-    $("btn-trig-now").onclick = () => sendCmd("SCNTRG1");
+    const trigBtn = $("btn-trig-now");
+    if (trigBtn) trigBtn.onclick = () => sendCmd("SCNTRG1");
+
     document.querySelectorAll("[data-scnmod]").forEach((b) => {
       b.onclick = async () => { setValLocal("SCN", "MOD", b.dataset.scnmod); renderPage(); await sendCmd(`SCNMOD${b.dataset.scnmod}`); };
     });
-    $("trg-tce").onchange = (e) => { const v = e.target.checked ? "1" : "0"; setValLocal("SCN", "TCE", v); sendCmd(`SCNTCE${v}`); };
-    $("btn-preset-star-tp").onclick = async () => {
-      await sendCmd("SCNMOD0"); await sendCmd("SCNTCE1"); await sendCmd("SCNTCT2A54"); await sendCmd("SCNTCP2A50");
-      setValLocal("SCN", "MOD", "0"); setValLocal("SCN", "TCE", "1"); renderPage();
-    };
-    $("trg-ort").onchange = (e) => { setValLocal("ORT", "SET", e.target.value); sendCmd(`ORTSET${e.target.value}`); };
-    const sendRrd = () => {
-      const ena = $("trg-rrd-ena").checked ? "1" : "0";
-      const dur = $("trg-rrd-dur").value || "1500";
-      const ren = $("trg-rrd-ren").checked ? "1" : "0";
-      setValLocal("RRD", "ENA", ena); setValLocal("RRD", "DUR", dur); setValLocal("RRD", "REN", ren);
-      sendCmd(`RRDENA${ena},DUR${dur},REN${ren}`); renderPage();
-    };
-    $("trg-rrd-ena").onchange = sendRrd; $("trg-rrd-dur").onchange = sendRrd; $("trg-rrd-ren").onchange = sendRrd;
-    const sendSen = () => {
-      const ist = $("trg-sen-ist").value || "200"; const trg = $("trg-sen-trg").value;
-      const lvl = $("trg-sen-lvl").value || "2"; const irl = $("trg-sen-irl").value || "2";
-      setValLocal("SEN", "IST", ist); setValLocal("SEN", "TRG", trg); setValLocal("SEN", "LVL", lvl); setValLocal("SEN", "IRL", irl);
-      sendCmd(`SENIST${ist},TRG${trg},LVL${lvl},IRL${irl}`);
-    };
-    ["trg-sen-ist", "trg-sen-trg", "trg-sen-lvl", "trg-sen-irl"].forEach((id) => { $(id).onchange = sendSen; });
+
+    const tceEl = $("trg-tce");
+    if (tceEl) {
+      tceEl.onchange = async (e) => {
+        const v = e.target.checked ? "1" : "0";
+        setValLocal("SCN", "TCE", v);
+        renderPage();
+        await sendCmd(`SCNTCE${v}`);
+      };
+    }
+
+    const tctEl = $("trg-tct");
+    if (tctEl) {
+      tctEl.onchange = async (e) => {
+        const hex = asciiToHex(e.target.value);
+        setValLocal("SCN", "TCT", hex);
+        await sendCmd(`SCNTCT${hex}`);
+      };
+    }
+
+    const ortEnaEl = $("trg-ort-ena");
+    if (ortEnaEl) {
+      ortEnaEl.onchange = async (e) => {
+        const val = e.target.checked ? Math.max(1, lastOrtNonZero || 3000) : 0;
+        setValLocal("ORT", "SET", String(val));
+        renderPage();
+        await sendCmd(`ORTSET${val}`);
+      };
+    }
+
+    const ortEl = $("trg-ort");
+    if (ortEl) {
+      ortEl.onchange = async (e) => {
+        const val = Math.max(1, Math.min(3600000, parseInt(e.target.value, 10) || 3000));
+        lastOrtNonZero = val;
+        setValLocal("ORT", "SET", String(val));
+        await sendCmd(`ORTSET${val}`);
+      };
+    }
+
+    if ($("trg-rrd-ena")) {
+      const sendRrd = () => {
+        const ena = $("trg-rrd-ena").checked ? "1" : "0";
+        const dur = $("trg-rrd-dur").value || "1500";
+        const ren = $("trg-rrd-ren").checked ? "1" : "0";
+        setValLocal("RRD", "ENA", ena); setValLocal("RRD", "DUR", dur); setValLocal("RRD", "REN", ren);
+        sendCmd(`RRDENA${ena},DUR${dur},REN${ren}`); renderPage();
+      };
+      $("trg-rrd-ena").onchange = sendRrd; $("trg-rrd-dur").onchange = sendRrd; $("trg-rrd-ren").onchange = sendRrd;
+    }
+
+    if ($("trg-sen-ist")) {
+      const sendSen = () => {
+        const ist = $("trg-sen-ist").value || "200"; const trg = $("trg-sen-trg").value;
+        const lvl = $("trg-sen-lvl").value || "2"; const irl = $("trg-sen-irl").value || "2";
+        setValLocal("SEN", "IST", ist); setValLocal("SEN", "TRG", trg); setValLocal("SEN", "LVL", lvl); setValLocal("SEN", "IRL", irl);
+        sendCmd(`SENIST${ist},TRG${trg},LVL${lvl},IRL${irl}`);
+      };
+      ["trg-sen-ist", "trg-sen-trg", "trg-sen-lvl", "trg-sen-irl"].forEach((id) => { $(id).onchange = sendSen; });
+    }
   }
 
   // 5. READING PERFORMANCE
