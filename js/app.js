@@ -696,7 +696,7 @@
     const isLevel = mode === "0";
     const showOrt = mode === "0" || mode === "2" || mode === "4";
     const showSen = mode === "2";
-    const showRrd = mode === "2" || mode === "3" || mode === "4" || mode === "7";
+    const showRrd = mode === "2" || mode === "3";
 
     const tce = getVal("SCN", "TCE", "0") === "1";
     const tctAscii = hexToAscii(getVal("SCN", "TCT", ""));
@@ -730,7 +730,6 @@
       <div class="card">
         <div class="card-title"><span>Timeout (<code>ORTSET</code>)</span></div>
         <p class="muted small" style="margin:0 0 8px;">Set the maximum time a decode session continues during a scan attempt. When switched off, the timeout is infinite.</p>
-        <div class="alert alert-info" style="margin-bottom:8px;">To activate this parameter after a change, please press <strong>Save</strong> (Save settings on device).</div>
         ${isLevel ? `<div class="alert alert-info" style="margin-bottom:10px;">This parameter is only needed when using <strong>Level Mode</strong> with a software trigger.</div>` : ""}
         <div class="grid-2" style="align-items:center;">
           <div class="switch-row">
