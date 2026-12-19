@@ -159,7 +159,10 @@
         if (state.scans.length > 200) state.scans.pop();
         showScanTicker(scan);
         $("nav-scan-count").textContent = state.scans.length;
-        if (state.page === "results" || state.page === "matchcode" || state.page === "overview") {
+        if (getVal("NR1", "SMB", "0") === "1" && isController() && (activeMode === "serial" || scan.port === state.port)) {
+          handleMatchCodeCatchScan(scan);
+        }
+        if (state.page === "results" || state.page === "matchcode" || state.page === "overview" || state.page === "roi") {
           renderPage();
         }
       },
@@ -1706,6 +1709,32 @@
   }
 
   // 8. MATCH CODE
+  let mcCatchInFlight = false;
+  async function handleMatchCodeCatchScan(scan) {
+    if (mcCatchInFlight) return;
+    mcCatchInFlight = true;
+    const prevMct = getVal("NRE", "MCT", "0");
+    try {
+      const res = await activeTransport().queryParameter(state.port, "NRE", "current", "current", 2.5);
+      if (res.ok && res.attributes && typeof res.attributes.MCS === "string" && res.attributes.MCS.length > 0) {
+        state.values.NRE = { ...(state.values.NRE || {}), ...res.attributes, MCT: prevMct };
+      } else {
+        setValLocal("NRE", "MCS", asciiToHex(scan?.data || ""));
+        setValLocal("NRE", "MCT", prevMct);
+      }
+      setValLocal("NR1", "SMB", "0");
+      const caughtText = hexToAscii(getVal("NRE", "MCS", ""));
+      toast(`Match code caught: ${caughtText || "(empty)"}`, "ok");
+    } catch (_) {
+      setValLocal("NRE", "MCS", asciiToHex(scan?.data || ""));
+      setValLocal("NRE", "MCT", prevMct);
+      setValLocal("NR1", "SMB", "0");
+    } finally {
+      mcCatchInFlight = false;
+      if (state.page === "matchcode") renderPage();
+    }
+  }
+
   function renderMatchCode() {
     const dis = roAttr();
     const catchOn = getVal("NR1", "SMB", "0") === "1";
@@ -1726,10 +1755,12 @@
       </div>
       <div class="card">
         <div class="switch-row"><span>Catch Next Scanned Barcode as Match Code (<code>NR1SMB</code>)</span><label class="switch"><input type="checkbox" id="mc-catch" ${catchOn?"checked":""} ${dis} /><span class="slider"></span></label></div>
-        <div class="grid-2" style="margin-top:10px;">
-          <div class="field"><label>Reference String (<code>NREMCS</code>)</label><input type="text" id="mc-mcs" value="${esc(mcs)}" ${dis} /></div>
-          <div class="field"><label>Comparison Mode (<code>NREMCT</code>)</label><div class="seg-group">${[["0","Prefix"],["2","Content"],["1","Suffix"],["3","Equals"]].map(([v,l]) => `<button class="seg-btn ${mct===v?"active":""}" data-mct="${v}" ${dis}>${l}</button>`).join("")}</div></div>
-        </div>
+        ${catchOn
+          ? `<div class="alert alert-info" style="margin:10px 0 0;"><strong>Waiting for barcode scan...</strong> Scan a barcode now to capture it as the new Reference String (<code>NREMCS</code>). <code>NR1SMB</code> will automatically switch back off once captured.</div>`
+          : `<div class="grid-2" style="margin-top:10px;">
+              <div class="field"><label>Reference String (<code>NREMCS</code>)</label><input type="text" id="mc-mcs" value="${esc(mcs)}" ${dis} /></div>
+              <div class="field"><label>Comparison Mode (<code>NREMCT</code>)</label><div class="seg-group">${[["0","Prefix"],["2","Content"],["1","Suffix"],["3","Equals"]].map(([v,l]) => `<button class="seg-btn ${mct===v?"active":""}" data-mct="${v}" ${dis}>${l}</button>`).join("")}</div></div>
+            </div>`}
       </div>
       <div class="grid-2">
         <div class="card">
@@ -1753,15 +1784,25 @@
   function bindMatchCode() {
     $("btn-ascii-mc").onclick = () => $("ascii-modal").classList.remove("hidden");
     $("btn-sync-mc").onclick = () => syncGroup("matchcode");
-    $("mc-catch").onchange = (e) => { const v = e.target.checked ? "1" : "0"; setValLocal("NR1", "SMB", v); sendCmd(`NR1SMB${v}`); };
+    $("mc-catch").onchange = async (e) => {
+      const v = e.target.checked ? "1" : "0";
+      setValLocal("NR1", "SMB", v);
+      renderPage();
+      await sendCmd(`NR1SMB${v}`);
+    };
     const sendNre = () => {
-      const mcs = asciiToHex($("mc-mcs").value), mct = getVal("NRE", "MCT", "0");
+      const mcsEl = $("mc-mcs");
+      const mcs = mcsEl ? asciiToHex(mcsEl.value) : getVal("NRE", "MCS", "");
+      const mct = getVal("NRE", "MCT", "0");
       const gss = asciiToHex($("mc-gss").value), bss = asciiToHex($("mc-bss").value);
       const mss = asciiToHex($("mc-mss").value), nss = asciiToHex($("mc-nss").value);
       setValLocal("NRE", "MCS", mcs); setValLocal("NRE", "GSS", gss); setValLocal("NRE", "BSS", bss); setValLocal("NRE", "MSS", mss); setValLocal("NRE", "NSS", nss);
       sendCmd(`NREMCS${mcs},MCT${mct},MSE1,GSS${gss},BSS${bss},MSS${mss},NSS${nss}`);
     };
-    ["mc-mcs", "mc-gss", "mc-bss", "mc-mss", "mc-nss"].forEach((id) => { $(id).onchange = sendNre; });
+    ["mc-mcs", "mc-gss", "mc-bss", "mc-mss", "mc-nss"].forEach((id) => {
+      const el = $(id);
+      if (el) el.onchange = sendNre;
+    });
     document.querySelectorAll("[data-mct]").forEach((b) => { b.onclick = () => { setValLocal("NRE", "MCT", b.dataset.mct); renderPage(); sendNre(); }; });
     document.querySelectorAll("[data-grs]").forEach((b) => { b.onclick = () => { setValLocal("GRS", "ENA", b.dataset.grs); renderPage(); sendCmd(`GRSENA${b.dataset.grs}`); }; });
     document.querySelectorAll("[data-bmode]").forEach((b) => {
