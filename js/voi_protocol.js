@@ -206,6 +206,25 @@
     return `${payload};${group}`;
   }
 
+  function splitPayloadIntoBatches(payload, maxBatchChars = 280) {
+    if (!payload || !payload.trim()) return [];
+    const groups = payload.split(";").filter((g) => g.length > 0);
+    const batches = [];
+    let current = "";
+    for (const group of groups) {
+      if (!current) {
+        current = group;
+      } else if (current.length + 1 + group.length <= maxBatchChars) {
+        current += ";" + group;
+      } else {
+        batches.push(current);
+        current = group;
+      }
+    }
+    if (current) batches.push(current);
+    return batches;
+  }
+
   function formatReadableScan(rawText) {
     const cleaned = String(rawText || "").replace(/[\r\n]+$/, "");
     let out = "";
@@ -232,6 +251,7 @@
     purgeQueryCommands,
     containsParameterGroup,
     appendParameterGroup,
+    splitPayloadIntoBatches,
     formatReadableScan,
   };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -506,9 +506,11 @@
   function requestDisconnect() {
     const dirtyPorts = getDirtyPorts();
     if (dirtyPorts.length > 0 && isController()) {
-      const portLabel = dirtyPorts.map((p) => `Port ${p}`).join(", ");
+      const targetLabel = activeMode === "serial"
+        ? `the connected serial device (${state.status?.serialSummary || "COM / tty"})`
+        : dirtyPorts.map((p) => `Port ${p}`).join(", ");
       $("unsaved-modal-msg").innerHTML =
-        `You have unsaved temporary (<code>#</code>) changes on <strong>${esc(portLabel)}</strong>. Would you like to save them to non-volatile memory before disconnecting?`;
+        `You have unsaved temporary (<code>#</code>) changes on <strong>${esc(targetLabel)}</strong>. Would you like to save them to non-volatile memory before disconnecting?`;
       $("unsaved-modal").classList.remove("hidden");
       return;
     }
@@ -2063,7 +2065,8 @@
           const res = await activeTransport().saveSettingsOnDevice(p);
           if (!res.ok) {
             allOk = false;
-            toast(`Failed to save Port ${p}: ${res.error || "error"}`, "err");
+            const target = activeMode === "serial" ? "serial device" : `Port ${p}`;
+            toast(`Failed to save ${target}: ${res.error || "error"}`, "err");
           }
         }
         if (allOk) {

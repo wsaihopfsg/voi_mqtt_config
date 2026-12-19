@@ -627,36 +627,46 @@
     async saveSettingsOnDevice(port = 1) {
       const VP = global.VoiProtocol;
       const steps = [];
-      const dfmRes = await this.queryParameter(port, VP.COMMANDS.GET_DATA_FORMAT_STRINGS, "none", "current", 2.0);
+      const dfmRes = await this.queryParameter(port, VP.COMMANDS.GET_DATA_FORMAT_STRINGS, "none", "current", 2.5);
       if (dfmRes.ok) {
         const dfmStr = VP.extractDataString(dfmRes.raw, VP.COMMANDS.GET_DATA_FORMAT_STRINGS);
         for (const fmt of VP.splitFormatStrings(dfmStr)) {
-          const r = await this.sendCommand(port, VP.COMMANDS.ADD_DATA_FORMAT_STRINGS + fmt, true, 2.0);
+          const r = await this.sendCommand(port, VP.COMMANDS.ADD_DATA_FORMAT_STRINGS + fmt, true, 3.0);
           steps.push({ step: "DFMADD", ok: r.ok });
         }
       }
-      const allRes = await this.queryParameter(port, "", "current", "current", 4.0);
-      if (!allRes.ok) return { ok: false, error: allRes.error || "Bulk query failed", steps };
+      const allRes = await this.queryParameter(port, "", "current", "current", 6.0);
+      if (!allRes.ok) {
+        return { ok: false, error: allRes.error || `Bulk query failed (${allRes.status || "timeout"})`, steps };
+      }
       let sendStr = VP.purgeQueryCommands(allRes.raw);
       if (!VP.containsParameterGroup(sendStr, "NR3")) {
-        const nr3Res = await this.queryParameter(port, "NR3", "current", "current", 2.0);
+        const nr3Res = await this.queryParameter(port, "NR3", "current", "current", 2.5);
         if (nr3Res.ok) {
           const nr3Group = VP.purgeQueryCommands(nr3Res.raw);
           if (nr3Group) sendStr = VP.appendParameterGroup(sendStr, nr3Group);
         }
       }
       if (sendStr) {
-        const wRes = await this.sendCommand(port, sendStr, true, 4.0);
-        steps.push({ step: "WRITE_ALL", ok: wRes.ok });
-        if (!wRes.ok) return { ok: false, error: "Failed writing permanent parameters", steps };
+        // Split bulk payload into <= 280 byte chunks so we never overflow VOI's UART RX buffer
+        const batches = VP.splitPayloadIntoBatches(sendStr, 280);
+        for (let i = 0; i < batches.length; i++) {
+          const wRes = await this.sendCommand(port, batches[i], true, 4.0);
+          steps.push({ step: `WRITE_BATCH_${i + 1}`, ok: wRes.ok, status: wRes.status });
+        }
       }
-      const savRes = await this.sendCommand(port, VP.COMMANDS.SAVE_AS_CUSTOM_DEFAULTS, true, 2.0);
-      steps.push({ step: "CUSSAV", ok: savRes.ok });
+      const savRes = await this.sendCommand(port, VP.COMMANDS.SAVE_AS_CUSTOM_DEFAULTS, true, 5.0);
+      steps.push({ step: "CUSSAV", ok: savRes.ok, status: savRes.status });
       if (savRes.ok) {
         this.dirtyPorts[1] = false;
         this._emitStatus();
+        return { ok: true, steps };
       }
-      return { ok: !!savRes.ok, steps };
+      return {
+        ok: false,
+        error: savRes.error || `@CUSSAV failed (${savRes.status || "no ACK"})`,
+        steps,
+      };
     }
 
     async loadCustomDefaults(port = 1) {

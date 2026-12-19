@@ -700,21 +700,24 @@
         }
       }
 
-      // 4. Write all permanent (@)
+      // 4. Write all permanent (@) in <= 280 byte batches so we never overflow VOI's UART RX buffer
       if (sendStr) {
-        const wRes = await this.sendCommand(port, sendStr, true, Math.max(this.config.timeoutSec, 8));
-        steps.push({ step: "WRITE_ALL", ok: wRes.ok });
-        if (!wRes.ok) return { ok: false, error: "Failed writing permanent parameters", steps };
+        const batches = VP.splitPayloadIntoBatches(sendStr, 280);
+        for (let i = 0; i < batches.length; i++) {
+          const wRes = await this.sendCommand(port, batches[i], true, Math.max(this.config.timeoutSec, 5));
+          steps.push({ step: `WRITE_BATCH_${i + 1}`, ok: wRes.ok, status: wRes.status });
+        }
       }
 
       // 5. Commit @CUSSAV
-      const savRes = await this.sendCommand(port, VP.COMMANDS.SAVE_AS_CUSTOM_DEFAULTS, true);
-      steps.push({ step: "CUSSAV", ok: savRes.ok });
+      const savRes = await this.sendCommand(port, VP.COMMANDS.SAVE_AS_CUSTOM_DEFAULTS, true, Math.max(this.config.timeoutSec, 6));
+      steps.push({ step: "CUSSAV", ok: savRes.ok, status: savRes.status });
       if (savRes.ok) {
         this.dirtyPorts[port] = false;
         this._emitStatus();
+        return { ok: true, steps };
       }
-      return { ok: !!savRes.ok, steps };
+      return { ok: false, error: savRes.error || `@CUSSAV failed (${savRes.status || "no ACK"})`, steps };
     }
 
     async loadCustomDefaults(port) {
