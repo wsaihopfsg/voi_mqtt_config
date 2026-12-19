@@ -216,24 +216,66 @@
     }
   }
 
-  async function syncGroup(group, silent = false) {
+  let navToken = 0;
+
+  function setPageSyncIndicator(active, label = "Syncing...") {
+    const actions = document.querySelector("#page-container .page-actions");
+    if (!actions) return;
+    let badge = actions.querySelector(".page-sync-badge");
+    if (active) {
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "pill pill-info page-sync-badge";
+        actions.prepend(badge);
+      }
+      badge.textContent = label;
+    } else if (badge) {
+      badge.remove();
+    }
+  }
+
+  async function syncGroup(group, silent = false, expectedToken = null) {
     if (!isController()) {
       if (!silent) toast(activeMode === "serial" ? "Connect to serial port first." : "Take Control first to query settings from VOI.", "info");
       return;
     }
     if (!silent) toast(`Syncing ${group}...`, "info");
-    const res = await activeTransport().syncGroup(state.port, group);
-    if (res.values) {
-      Object.entries(res.values).forEach(([pid, attrs]) => {
-        state.values[pid] = { ...(state.values[pid] || {}), ...attrs };
-      });
+    setPageSyncIndicator(true, "Syncing from device...");
+    try {
+      const res = await activeTransport().syncGroup(state.port, group);
+      if (res.values) {
+        Object.entries(res.values).forEach(([pid, attrs]) => {
+          state.values[pid] = { ...(state.values[pid] || {}), ...attrs };
+        });
+      }
+      // On Data Formatting sync, also pull active DFM sequence from reader (DFMQCU)
+      if (group === "formatting") {
+        try {
+          const VP = window.VoiProtocol;
+          const dfmRes = await activeTransport().queryParameter(state.port, VP.COMMANDS.GET_DATA_FORMAT_STRINGS, "none", "current", 2.5);
+          if (dfmRes.ok && dfmRes.raw) {
+            const dfmStr = VP.extractDataString(dfmRes.raw, VP.COMMANDS.GET_DATA_FORMAT_STRINGS);
+            const fmts = VP.splitFormatStrings(dfmStr);
+            if (fmts.length > 0 && fmts[0]) {
+              const parsed = parseDfmHexToSteps(fmts[0]);
+              if (parsed.length > 0) state.dfmSteps = parsed;
+            } else if (dfmStr && dfmStr.includes("Data Format")) {
+              state.dfmSteps = [];
+            }
+          }
+        } catch (_) {}
+      }
+      state.syncedPages.add(`${activeMode}:${state.port}:${group}`);
+      if (!silent) {
+        if (res.errors?.length) toast(`Synced with ${res.errors.length} timeout/error(s)`, "err");
+        else toast(`Synced ${group}`, "ok");
+      }
+    } finally {
+      if (expectedToken === null || expectedToken === navToken) {
+        setPageSyncIndicator(false);
+        renderPage();
+      }
     }
-    state.syncedPages.add(`${activeMode}:${state.port}:${group}`);
-    if (!silent) {
-      if (res.errors?.length) toast(`Synced with ${res.errors.length} timeout/error(s)`, "err");
-      else toast(`Synced ${group}`, "ok");
-    }
-    renderPage();
   }
 
   async function doSaveSettings() {
@@ -623,7 +665,16 @@
   }
 
   function bindSymbologies() {
-    document.querySelectorAll(".tab-btn").forEach((b) => { b.onclick = () => { state.symTab = b.dataset.tab; renderPage(); }; });
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      b.onclick = () => {
+        state.symTab = b.dataset.tab;
+        renderPage();
+        if (isController()) {
+          const token = ++navToken;
+          syncGroup(state.symTab, true, token);
+        }
+      };
+    });
     $("btn-sync-sym").onclick = () => syncGroup(state.symTab);
     document.querySelectorAll(".sym-ena").forEach((el) => {
       el.onchange = async () => { setValLocal(el.dataset.pid, el.dataset.attr, el.checked ? "1" : "0"); renderPage(); await sendCmd(serializeSym(el.dataset.pid)); };
@@ -1769,7 +1820,7 @@
           <div class="field"><label>Bad / Match-NoMatch Signal</label><div class="seg-group"><button class="seg-btn ${badMode==="0"?"active":""}" data-bmode="0" ${dis}>Off</button><button class="seg-btn ${badMode==="1"?"active":""}" data-bmode="1" ${dis}>Bad</button><button class="seg-btn ${badMode==="2"?"active":""}" data-bmode="2" ${dis}>Match / No-Match</button></div></div>
         </div>
         <div class="card">
-          <div class="card-title">Output Strings (<code>NRE</code>)</div>
+          <div class="card-title"><span>Output Strings (<code>NRE</code>)</span></div>
           <div class="grid-2">
             <div class="field"><label>Good (GSS)</label><input type="text" id="mc-gss" value="${esc(gss)}" ${dis} /></div>
             <div class="field"><label>Bad (BSS)</label><input type="text" id="mc-bss" value="${esc(bss)}" ${dis} /></div>
@@ -2043,17 +2094,39 @@
     $("drawer-backdrop").classList.add("hidden");
   }
 
+  function refreshCurrentPage() {
+    if (!isController()) return;
+    const token = ++navToken;
+    const page = state.page;
+    const autoMap = {
+      trigger: "trigger",
+      performance: "performance",
+      roi: "roi",
+      formatting: "formatting",
+      matchcode: "matchcode",
+      system: "system",
+    };
+    if (page === "symbologies") {
+      syncGroup(state.symTab, true, token);
+    } else if (autoMap[page]) {
+      syncGroup(autoMap[page], true, token);
+    } else if (page === "product") {
+      setPageSyncIndicator(true, "Querying device...");
+      activeTransport().queryDeviceInfo(state.port).finally(() => {
+        if (token === navToken) {
+          setPageSyncIndicator(false);
+          renderPage();
+        }
+      });
+    }
+  }
+
   function navigate(page) {
     state.page = page;
     document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
     closeDrawer();
     renderPage();
-
-    const autoMap = { trigger: "trigger", performance: "performance", roi: "roi", formatting: "formatting", matchcode: "matchcode", system: "system" };
-    const grp = autoMap[page];
-    if (grp && isController() && !state.syncedPages.has(`${activeMode}:${state.port}:${grp}`)) {
-      syncGroup(grp, true);
-    }
+    refreshCurrentPage();
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -2062,7 +2135,12 @@
     $("drawer-backdrop").onclick = closeDrawer;
     document.querySelectorAll(".nav-item").forEach((b) => { b.onclick = () => navigate(b.dataset.page); });
 
-    $("port-select").onchange = (e) => { state.port = parseInt(e.target.value, 10) || 1; updateChrome(); renderPage(); };
+    $("port-select").onchange = (e) => {
+      state.port = parseInt(e.target.value, 10) || 1;
+      updateChrome();
+      renderPage();
+      refreshCurrentPage();
+    };
     $("btn-quick-trigger").onclick = () => sendCmd("SCNTRG1");
     $("btn-save-nv").onclick = doSaveSettings;
     $("btn-open-connect").onclick = openConnectModal;
