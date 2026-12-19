@@ -1478,31 +1478,45 @@
       .replace(/^```(?:json)?\s*/i, "")
       .replace(/\s*```$/i, "")
       .trim();
-    try {
-      const obj = JSON.parse(cleaned);
-      if (obj && typeof obj === "object" && typeof obj.command === "string") {
+    const parseObj = (obj) => {
+      if (!obj || typeof obj !== "object") return null;
+      if (obj.valid === false) {
         return {
-          command: obj.command.trim(),
-          expected_output: typeof obj.expected_output === "string" ? obj.expected_output : null,
+          valid: false,
+          command: "",
+          expected_output: null,
+          error: typeof obj.error === "string" && obj.error.trim()
+            ? obj.error.trim()
+            : (typeof obj.reasoning === "string" && obj.reasoning.trim()
+              ? obj.reasoning.trim()
+              : "Request is not a valid VOI barcode data formatting instruction."),
           reasoning: typeof obj.reasoning === "string" ? obj.reasoning.trim() : "",
         };
       }
+      if (typeof obj.command === "string") {
+        return {
+          valid: true,
+          command: obj.command.trim(),
+          expected_output: typeof obj.expected_output === "string" ? obj.expected_output : null,
+          error: "",
+          reasoning: typeof obj.reasoning === "string" ? obj.reasoning.trim() : "",
+        };
+      }
+      return null;
+    };
+    try {
+      const parsed = parseObj(JSON.parse(cleaned));
+      if (parsed) return parsed;
     } catch (_) {}
     // Fallback: try extracting first JSON object substring
     const m = cleaned.match(/\{[\s\S]*\}/);
     if (m) {
       try {
-        const obj = JSON.parse(m[0]);
-        if (obj && typeof obj === "object" && typeof obj.command === "string") {
-          return {
-            command: obj.command.trim(),
-            expected_output: typeof obj.expected_output === "string" ? obj.expected_output : null,
-            reasoning: typeof obj.reasoning === "string" ? obj.reasoning.trim() : "",
-          };
-        }
+        const parsed = parseObj(JSON.parse(m[0]));
+        if (parsed) return parsed;
       } catch (_) {}
     }
-    return { command: cleaned, expected_output: null, reasoning: "" };
+    return { valid: true, command: cleaned, expected_output: null, error: "", reasoning: "" };
   }
 
   function describeDfmSteps(steps) {
@@ -1550,13 +1564,14 @@
         "You are an expert programming assistant for Pepperl+Fuchs VOI1x00 industrial barcode scanners.\n" +
         "Here is the strict Data Formatting syntax cheat sheet extracted from the device manual:\n\n" +
         state.dfmManualCache +
-        "\n\nIMPORTANT SIMULATOR RULES (your output will be automatically parsed and tested in our simulator):\n" +
-        "1. Return ONLY a valid JSON object with keys: {\"command\": \"...\", \"expected_output\": \"...\", \"reasoning\": \"...\"}.\n" +
-        "2. \"command\" must be the exact DFM hex command string (e.g. \"069999999999F20300F40001\" or just the step hex like \"F20300F40001\").\n" +
-        "3. \"expected_output\" must be the EXACT output string produced when your rule is applied to the provided Simulator Test Input.\n" +
-        "4. Control / non-printable characters (ASCII < 0x20 or > 0x7E) are represented in expected_output as uppercase %XX hex (e.g. NUL=%00, CR=%0D, LF=%0A, TAB=%09).\n" +
-        "5. Note: In F1 xx, F2 nn xx, and F3 xx yy, a trailing hex byte of 00 means NO character is appended. To actually output a NUL (%00) character, use F4 00 01.\n" +
-        "6. B3 outputs \"[Symbology]\" and B4 outputs the decimal character length of the input.";
+        "\n\nIMPORTANT GUARDRAIL & SIMULATOR RULES (your output will be automatically parsed and tested in our simulator):\n" +
+        "1. Return ONLY a valid JSON object with keys: {\"valid\": true|false, \"command\": \"...\", \"expected_output\": \"...\", \"error\": \"...\", \"reasoning\": \"...\"}.\n" +
+        "2. GUARDRAIL: If the user's request is NOT a barcode/string data formatting instruction (e.g. general chat, weather, trivia, gibberish, or an operation impossible with the VOI DFM commands above such as case conversion, sorting, hashing, or math), you MUST return {\"valid\": false, \"command\": \"\", \"expected_output\": \"\", \"error\": \"<brief explanation>\"}. NEVER invent a no-op F100 pass-through command for unrelated or impossible requests. (If the user left the rule blank and provided a Required Expected Output example, treat it as valid and infer the DFM sequence.)\n" +
+        "3. When valid is true, \"command\" must be the exact DFM hex command string (e.g. \"069999999999F20300F40001\" or just the step hex like \"F20300F40001\").\n" +
+        "4. \"expected_output\" must be the EXACT output string produced when your rule is applied to the provided Simulator Test Input.\n" +
+        "5. Control / non-printable characters (ASCII < 0x20 or > 0x7E) are represented in expected_output as uppercase %XX hex (e.g. NUL=%00, CR=%0D, LF=%0A, TAB=%09).\n" +
+        "6. Note: In F1 xx, F2 nn xx, and F3 xx yy, a trailing hex byte of 00 means NO character is appended. To actually output a NUL (%00) character, use F4 00 01.\n" +
+        "7. B3 outputs \"[Symbology]\" and B4 outputs the decimal character length of the input.";
 
       const initialPrompt = hasHumanExpected
         ? (promptText
@@ -1618,6 +1633,20 @@
         if (!rawText) throw new Error("AI returned an empty response");
 
         const parsedAi = extractAiJson(rawText);
+        if (!parsedAi.valid) {
+          state.dfmSteps = [];
+          state.dfmAiResult = "";
+          state.dfmAiVerify = {
+            status: "error",
+            attempt,
+            maxAttempts: MAX_ATTEMPTS,
+            expected: "",
+            actual: "",
+            note: parsedAi.error,
+          };
+          toast(parsedAi.error, "err");
+          return;
+        }
         lastCommand = parsedAi.command;
         const targetExpected = hasHumanExpected ? humanExpected : parsedAi.expected_output;
         lastExpected = targetExpected ?? "";
