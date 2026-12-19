@@ -17,6 +17,7 @@
     values: {},
     dfmSteps: [],
     dfmTestInput: "ABcde 123$456876%789035bc8",
+    dfmExpectedOutput: "",
     dfmAiPrompt: "",
     dfmAiResult: "",
     dfmAiBusy: false,
@@ -989,8 +990,10 @@
       return;
     }
     const promptText = (state.dfmAiPrompt || "").trim();
-    if (!promptText) {
-      toast("Describe the formatting rule you want first", "info");
+    const humanExpected = state.dfmExpectedOutput || "";
+    const hasHumanExpected = humanExpected.length > 0;
+    if (!promptText && !hasHumanExpected) {
+      toast("Enter a formatting rule or an Expected Output first", "info");
       return;
     }
 
@@ -1002,7 +1005,7 @@
       status: "testing",
       attempt: 1,
       maxAttempts: MAX_ATTEMPTS,
-      expected: "",
+      expected: hasHumanExpected ? humanExpected : "",
       actual: "",
       note: "Generating sequence and running self-test...",
     };
@@ -1027,21 +1030,27 @@
         "5. Note: In F1 xx, F2 nn xx, and F3 xx yy, a trailing hex byte of 00 means NO character is appended. To actually output a NUL (%00) character, use F4 00 01.\n" +
         "6. B3 outputs \"[Symbology]\" and B4 outputs the decimal character length of the input.";
 
+      const initialPrompt = hasHumanExpected
+        ? (promptText
+            ? `User Formatting Rule: ${promptText}\n`
+            : `User Formatting Rule: (Not specified — infer the general VOI Data Formatting sequence that transforms the Simulator Test Input into the Required Expected Output.)\n`) +
+          `Simulator Test Input: ${JSON.stringify(testInput)}\n` +
+          `Required Expected Output (ground truth from user — MUST match exactly): ${JSON.stringify(humanExpected)}\n\n` +
+          `Generate the DFM command that produces this exact Required Expected Output for the Simulator Test Input.`
+        : `User Formatting Rule: ${promptText}\n` +
+          `Simulator Test Input: ${JSON.stringify(testInput)}\n\n` +
+          `Generate the DFM command and the exact expected_output for this Simulator Test Input.`;
+
       const contents = [
         {
           role: "user",
-          parts: [{
-            text:
-              `User Formatting Rule: ${promptText}\n` +
-              `Simulator Test Input: ${JSON.stringify(testInput)}\n\n` +
-              `Generate the DFM command and the exact expected_output for this Simulator Test Input.`,
-          }],
+          parts: [{ text: initialPrompt }],
         },
       ];
 
       let lastValidSteps = null;
       let lastCommand = "";
-      let lastExpected = "";
+      let lastExpected = hasHumanExpected ? humanExpected : "";
       let lastActual = "";
       let lastParseErr = "";
       let passed = false;
@@ -1082,7 +1091,8 @@
 
         const parsedAi = extractAiJson(rawText);
         lastCommand = parsedAi.command;
-        lastExpected = parsedAi.expected_output ?? "";
+        const targetExpected = hasHumanExpected ? humanExpected : parsedAi.expected_output;
+        lastExpected = targetExpected ?? "";
         state.dfmAiResult = lastCommand;
 
         let parsedSteps = [];
@@ -1101,18 +1111,19 @@
           lastActual = "";
         }
 
-        const isMatch = !lastParseErr && parsedSteps.length > 0 && parsedAi.expected_output !== null && lastActual === parsedAi.expected_output;
+        const isMatch = !lastParseErr && parsedSteps.length > 0 && targetExpected !== null && lastActual === targetExpected;
         if (isMatch) {
           state.dfmSteps = parsedSteps;
+          const srcLabel = hasHumanExpected ? " (matched your Expected Output)" : "";
           state.dfmAiVerify = {
             status: "passed",
             attempt,
             maxAttempts: MAX_ATTEMPTS,
-            expected: parsedAi.expected_output,
+            expected: targetExpected,
             actual: lastActual,
             note: attempt === 1
-              ? `Self-test passed on attempt 1/${MAX_ATTEMPTS}`
-              : `Auto-corrected & passed on attempt ${attempt}/${MAX_ATTEMPTS}`,
+              ? `Self-test passed on attempt 1/${MAX_ATTEMPTS}${srcLabel}`
+              : `Auto-corrected & passed on attempt ${attempt}/${MAX_ATTEMPTS}${srcLabel}`,
           };
           passed = true;
           toast(
@@ -1132,7 +1143,7 @@
             : `SELF-TEST FAILED (Output Mismatch):\n` +
               `- Simulator Test Input: ${JSON.stringify(testInput)}\n` +
               `- Parsed Steps: ${describeDfmSteps(parsedSteps)}\n` +
-              `- Expected Output: ${JSON.stringify(parsedAi.expected_output)}\n` +
+              `- Expected Output${hasHumanExpected ? " (FIXED BY USER — DO NOT CHANGE)" : ""}: ${JSON.stringify(targetExpected)}\n` +
               `- Actual Simulated Output: ${JSON.stringify(lastActual)}`;
           contents.push({
             role: "user",
@@ -1140,7 +1151,9 @@
               text:
                 `${diag}\n\n` +
                 `Please diagnose why the actual simulated output did not match the expected output ` +
-                `(check cursor position, opcode parameters, hex ASCII values, F1/F2/F3 trailing 00 vs F4 00 01, or whether expected_output itself was miscalculated) ` +
+                (hasHumanExpected
+                  ? `(check cursor position, opcode parameters, hex ASCII values, or F1/F2/F3 trailing 00 vs F4 00 01 — note the Expected Output is fixed by the user and must be matched exactly) `
+                  : `(check cursor position, opcode parameters, hex ASCII values, F1/F2/F3 trailing 00 vs F4 00 01, or whether expected_output itself was miscalculated) `) +
                 `and try a different sequence/approach. Return ONLY the corrected JSON object.`,
             }],
           });
@@ -1243,9 +1256,19 @@
           ${aiVerifyHtml}
         </div>
 
-        <div class="grid-2" style="margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--border);">
-          <div class="field"><label>Simulator Test Input</label><input type="text" id="dfm-test-in" value="${esc(state.dfmTestInput)}" /></div>
-          <div class="field"><label>Simulated Output</label><input type="text" id="dfm-test-out" value="${esc(simulateDfm(state.dfmTestInput, state.dfmSteps))}" readonly /></div>
+        <div class="grid-3" style="margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--border);">
+          <div class="field">
+            <label>Simulator Test Input</label>
+            <input type="text" id="dfm-test-in" value="${esc(state.dfmTestInput)}" />
+          </div>
+          <div class="field">
+            <label>Expected Output <span class="muted">(optional)</span></label>
+            <input type="text" id="dfm-expected-out" value="${esc(state.dfmExpectedOutput)}" placeholder="Leave blank for AI auto-check" />
+          </div>
+          <div class="field">
+            <label>Simulated Output <span id="dfm-sim-status" class="sim-status"></span></label>
+            <input type="text" id="dfm-test-out" value="${esc(simulateDfm(state.dfmTestInput, state.dfmSteps))}" readonly />
+          </div>
         </div>
 
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
@@ -1274,6 +1297,28 @@
   }
 
   function bindFormatting() {
+    const updateSimOutput = () => {
+      const sim = simulateDfm(state.dfmTestInput, state.dfmSteps);
+      const outEl = $("dfm-test-out");
+      const statusEl = $("dfm-sim-status");
+      if (outEl) {
+        outEl.value = sim;
+        outEl.classList.remove("sim-match", "sim-mismatch");
+        if (state.dfmExpectedOutput.length > 0) {
+          const ok = sim === state.dfmExpectedOutput;
+          outEl.classList.add(ok ? "sim-match" : "sim-mismatch");
+          if (statusEl) {
+            statusEl.textContent = ok ? "✓ Match" : "✗ Mismatch";
+            statusEl.className = `sim-status ${ok ? "sim-status-ok" : "sim-status-warn"}`;
+          }
+        } else if (statusEl) {
+          statusEl.textContent = "";
+          statusEl.className = "sim-status";
+        }
+      }
+    };
+    updateSimOutput();
+
     $("btn-ascii-ref").onclick = () => $("ascii-modal").classList.remove("hidden");
     $("btn-sync-fmt").onclick = () => syncGroup("formatting");
     $("dfm-ai-prompt").oninput = (e) => { state.dfmAiPrompt = e.target.value; };
@@ -1295,7 +1340,7 @@
     document.querySelectorAll(".dfm-input").forEach((el) => {
       el.oninput = () => {
         state.dfmSteps[parseInt(el.dataset.idx, 10)][el.dataset.key] = el.value;
-        $("dfm-test-out").value = simulateDfm(state.dfmTestInput, state.dfmSteps);
+        updateSimOutput();
         const bar = $("dfm-hex-bar");
         if (bar) bar.innerHTML = `<strong>Generated DFM Hex:</strong> <code>${esc(buildDfmPayload(state.dfmSteps, true))}</code>`;
       };
@@ -1303,7 +1348,8 @@
     document.querySelectorAll(".dfm-rm").forEach((b) => { b.onclick = () => { state.dfmSteps.splice(parseInt(b.dataset.idx, 10), 1); renderPage(); }; });
     document.querySelectorAll(".dfm-up").forEach((b) => { b.onclick = () => { const i = parseInt(b.dataset.idx, 10); if (i > 0) { [state.dfmSteps[i - 1], state.dfmSteps[i]] = [state.dfmSteps[i], state.dfmSteps[i - 1]]; renderPage(); } }; });
     document.querySelectorAll(".dfm-dn").forEach((b) => { b.onclick = () => { const i = parseInt(b.dataset.idx, 10); if (i < state.dfmSteps.length - 1) { [state.dfmSteps[i + 1], state.dfmSteps[i]] = [state.dfmSteps[i], state.dfmSteps[i + 1]]; renderPage(); } }; });
-    $("dfm-test-in").oninput = (e) => { state.dfmTestInput = e.target.value; $("dfm-test-out").value = simulateDfm(state.dfmTestInput, state.dfmSteps); };
+    $("dfm-test-in").oninput = (e) => { state.dfmTestInput = e.target.value; updateSimOutput(); };
+    $("dfm-expected-out").oninput = (e) => { state.dfmExpectedOutput = e.target.value; updateSimOutput(); };
     $("dfm-send-btn").onclick = async () => {
       const payload = buildDfmPayload(state.dfmSteps, true);
       if (!payload) return toast("Add at least one formatting step first", "err");
