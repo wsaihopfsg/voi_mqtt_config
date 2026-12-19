@@ -994,7 +994,7 @@
       return;
     }
 
-    const MAX_ATTEMPTS = 3;
+    const MAX_ATTEMPTS = 10;
     const testInput = state.dfmTestInput || "";
     state.dfmAiBusy = true;
     state.dfmAiResult = "Consulting AI...";
@@ -1236,7 +1236,7 @@
           <div class="ai-row">
             <textarea id="dfm-ai-prompt" ${!aiOnline ? "disabled" : ""} placeholder="${aiOnline ? "e.g., Send the first 3 characters and follow it with a NUL character" : "AI Assistant unavailable — no internet connection to voi-formatter.wsaiho.com"}">${esc(state.dfmAiPrompt)}</textarea>
             <div class="ai-side">
-              <button class="btn btn-primary" id="dfm-ai-btn" ${(!aiOnline || state.dfmAiBusy) ? "disabled" : ""}>${state.dfmAiBusy ? `Testing (${v?.attempt || 1}/${v?.maxAttempts || 3})...` : "AI Generate"}</button>
+              <button class="btn btn-primary" id="dfm-ai-btn" ${(!aiOnline || state.dfmAiBusy) ? "disabled" : ""}>${state.dfmAiBusy ? `Testing (${v?.attempt || 1}/${v?.maxAttempts || 10})...` : "AI Generate"}</button>
               <input type="text" id="dfm-ai-result" value="${esc(state.dfmAiResult)}" readonly placeholder="AI command output..." style="font-family:monospace;font-size:12px;" />
             </div>
           </div>
