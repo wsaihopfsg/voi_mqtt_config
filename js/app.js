@@ -24,6 +24,13 @@
     dfmAiStatus: "checking", // "checking" | "online" | "offline"
     dfmAiVerify: null, // { status: "testing"|"passed"|"mismatch"|"error", attempt, maxAttempts, expected, actual, note }
     dfmManualCache: null,
+    roiImageBytes: null,
+    roiCapturing: false,
+    roiDiagnostic: "",
+    storedImages: { err1: null, err2: null, last: null },
+    storedImagesSelected: "last",
+    storedImagesBusy: false,
+    storedImagesDiagnostic: "",
   };
 
   function $(id) { return document.getElementById(id); }
@@ -346,6 +353,10 @@
 
   // ---------------- Page Router ----------------
   function renderPage() {
+    if (window.VoiImageCanvas) {
+      ["roi-canvas", "img-thumb-err1", "img-thumb-err2", "img-thumb-last", "img-selected-canvas"]
+        .forEach((id) => window.VoiImageCanvas.disposeCanvas(id));
+    }
     const c = $("page-container");
     switch (state.page) {
       case "overview": c.innerHTML = renderOverview(); bindOverview(); break;
@@ -354,6 +365,7 @@
       case "trigger": c.innerHTML = renderTrigger(); bindTrigger(); break;
       case "performance": c.innerHTML = renderPerformance(); bindPerformance(); break;
       case "roi": c.innerHTML = renderRoi(); bindRoi(); break;
+      case "images": c.innerHTML = renderImages(); bindImages(); break;
       case "formatting": c.innerHTML = renderFormatting(); bindFormatting(); break;
       case "matchcode": c.innerHTML = renderMatchCode(); bindMatchCode(); break;
       case "system": c.innerHTML = renderSystem(); bindSystem(); break;
@@ -763,7 +775,7 @@
     document.querySelectorAll("[data-explvl]").forEach((b) => { b.onclick = () => { setValLocal("EXP", "LVL", b.dataset.explvl); sendExp(); }; });
   }
 
-  // 6. ROI
+  // 6. ROI (Interactive Canvas + Capture Image)
   function renderRoi() {
     const dis = roAttr();
     const ena = getVal("CAD", "ENA", "0") === "1";
@@ -771,42 +783,371 @@
     const bot = parseInt(getVal("CAD", "BOT", "100"), 10) || 100;
     const lef = parseInt(getVal("CAD", "LEF", "0"), 10) || 0;
     const rig = parseInt(getVal("CAD", "RIG", "100"), 10) || 100;
+    const latestScan = state.scans[0] ? esc(state.scans[0].data) : '<span class="muted">No scans yet</span>';
+
     return `
       <div class="page-header">
-        <div><h1>Region of Interest (ROI)</h1><p>Restrict decoding to a percentage window (<code>CAD</code>)</p></div>
-        <div class="page-actions"><button class="btn btn-secondary controller-only" id="btn-sync-roi" ${dis}>Sync from Device</button></div>
+        <div><h1>Region of Interest (ROI)</h1><p>Capture reader image (<code>IMGGET</code>) and drag/resize the ROI window (<code>CAD</code>)</p></div>
+        <div class="page-actions">
+          <button class="btn btn-secondary controller-only" id="btn-sync-roi" ${dis}>Sync from Device</button>
+        </div>
       </div>
-      <div class="grid-2">
+
+      ${state.roiDiagnostic ? `<div class="alert alert-warn"><strong>Image Capture Notice:</strong> ${esc(state.roiDiagnostic)}</div>` : ""}
+
+      <div class="grid-2" style="align-items:start;">
         <div class="card">
-          <div class="switch-row"><strong>Enable ROI Decoding</strong><label class="switch"><input type="checkbox" id="roi-ena" ${ena?"checked":""} ${dis} /><span class="slider"></span></label></div>
-          <div class="grid-2" style="margin-top:12px;">
-            <div class="field"><label>Top (%)</label><input type="number" id="roi-top" min="0" max="99" value="${top}" ${(!ena||dis)?"disabled":""} /></div>
-            <div class="field"><label>Bottom (%)</label><input type="number" id="roi-bot" min="1" max="100" value="${bot}" ${(!ena||dis)?"disabled":""} /></div>
-            <div class="field"><label>Left (%)</label><input type="number" id="roi-lef" min="0" max="99" value="${lef}" ${(!ena||dis)?"disabled":""} /></div>
-            <div class="field"><label>Right (%)</label><input type="number" id="roi-rig" min="1" max="100" value="${rig}" ${(!ena||dis)?"disabled":""} /></div>
+          <div class="card-title">
+            <span>Control Image & Interactive ROI</span>
+            <span class="pill ${ena ? "pill-ok" : "pill-neutral"}">${ena ? "ROI Active" : "Full Frame"}</span>
+          </div>
+          <div class="canvas-stage">
+            <canvas id="roi-canvas" width="640" height="480"></canvas>
+            <div id="roi-capture-overlay" class="canvas-overlay-status ${state.roiCapturing ? "" : "hidden"}">
+              <div class="spinner-ring"></div>
+              <div id="roi-capture-text">Capturing image...</div>
+            </div>
+          </div>
+          <div class="roi-toolbar">
+            <button class="btn btn-secondary btn-sm controller-only" id="btn-roi-trigger" ${dis}>&#9654; Trigger</button>
+            <button class="btn btn-primary btn-sm controller-only" id="btn-roi-capture" ${dis || state.roiCapturing ? "disabled" : ""}>&#128247; Capture Image</button>
+            <button class="btn btn-secondary btn-sm" id="btn-roi-load-ref">Load Local Image</button>
+            <button class="btn btn-secondary btn-sm" id="btn-roi-clear-img">Clear</button>
+            <button class="btn btn-secondary btn-sm controller-only" id="btn-roi-max" ${(!ena || dis) ? "disabled" : ""}>Set Max (100%)</button>
+            <input type="file" id="roi-ref-file" accept="image/*" class="hidden" />
           </div>
         </div>
-        <div class="card">
-          <div class="card-title">ROI Preview</div>
-          <div class="roi-stage"><div class="roi-box" style="left:${lef}%;top:${top}%;width:${Math.max(0,rig-lef)}%;height:${Math.max(0,bot-top)}%;opacity:${ena?1:0.3};"></div></div>
+
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div class="card">
+            <div class="switch-row">
+              <strong>Enable ROI Decoding (<code>CADENA</code>)</strong>
+              <label class="switch"><input type="checkbox" id="roi-ena" ${ena ? "checked" : ""} ${dis} /><span class="slider"></span></label>
+            </div>
+            <p class="muted small" style="margin:6px 0 10px;">Drag edges/corners on the canvas or enter exact percentages below. Changes commit immediately to RAM (<code>#</code>).</p>
+            <div class="grid-2">
+              <div class="field"><label>Top (%)</label><input type="number" id="roi-top" min="0" max="99" value="${top}" ${(!ena || dis) ? "disabled" : ""} /></div>
+              <div class="field"><label>Bottom (%)</label><input type="number" id="roi-bot" min="1" max="100" value="${bot}" ${(!ena || dis) ? "disabled" : ""} /></div>
+              <div class="field"><label>Left (%)</label><input type="number" id="roi-lef" min="0" max="99" value="${lef}" ${(!ena || dis) ? "disabled" : ""} /></div>
+              <div class="field"><label>Right (%)</label><input type="number" id="roi-rig" min="1" max="100" value="${rig}" ${(!ena || dis) ? "disabled" : ""} /></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title"><span>Latest Reader Result</span></div>
+            <div style="font-size:18px;font-weight:700;font-family:monospace;word-break:break-all;">${latestScan}</div>
+          </div>
         </div>
       </div>
     `;
   }
 
   function bindRoi() {
-    $("btn-sync-roi").onclick = () => syncGroup("roi");
-    const sendRoi = () => {
-      const ena = $("roi-ena").checked ? "1" : "0";
-      const top = Math.max(0, Math.min(99, parseInt($("roi-top").value, 10) || 0));
-      const bot = Math.max(top + 1, Math.min(100, parseInt($("roi-bot").value, 10) || 100));
-      const lef = Math.max(0, Math.min(99, parseInt($("roi-lef").value, 10) || 0));
-      const rig = Math.max(lef + 1, Math.min(100, parseInt($("roi-rig").value, 10) || 100));
-      setValLocal("CAD", "ENA", ena); setValLocal("CAD", "TOP", top); setValLocal("CAD", "BOT", bot);
-      setValLocal("CAD", "LEF", lef); setValLocal("CAD", "RIG", rig);
-      sendCmd(`CADENA${ena},TOP${top},BOT${bot},LEF${lef},RIG${rig}`); renderPage();
+    const CANVAS_W = 640;
+    const CANVAS_H = 480;
+    const IC = window.VoiImageCanvas;
+    const ena = getVal("CAD", "ENA", "0") === "1";
+    const topPct = parseInt(getVal("CAD", "TOP", "0"), 10) || 0;
+    const botPct = parseInt(getVal("CAD", "BOT", "100"), 10) || 100;
+    const lefPct = parseInt(getVal("CAD", "LEF", "0"), 10) || 0;
+    const rigPct = parseInt(getVal("CAD", "RIG", "100"), 10) || 100;
+
+    const commitRoiValues = (enabledFlag, t, b, l, r, rerender = false) => {
+      const top = Math.max(0, Math.min(99, Math.round(t)));
+      const bot = Math.max(top + 1, Math.min(100, Math.round(b)));
+      const lef = Math.max(0, Math.min(99, Math.round(l)));
+      const rig = Math.max(lef + 1, Math.min(100, Math.round(r)));
+      const eStr = enabledFlag ? "1" : "0";
+      setValLocal("CAD", "ENA", eStr);
+      setValLocal("CAD", "TOP", String(top));
+      setValLocal("CAD", "BOT", String(bot));
+      setValLocal("CAD", "LEF", String(lef));
+      setValLocal("CAD", "RIG", String(rig));
+      if ($("roi-top")) $("roi-top").value = top;
+      if ($("roi-bot")) $("roi-bot").value = bot;
+      if ($("roi-lef")) $("roi-lef").value = lef;
+      if ($("roi-rig")) $("roi-rig").value = rig;
+      sendCmd(`CADENA${eStr},TOP${top},BOT${bot},LEF${lef},RIG${rig}`);
+      if (rerender) renderPage();
     };
-    ["roi-ena", "roi-top", "roi-bot", "roi-lef", "roi-rig"].forEach((id) => { $(id).onchange = sendRoi; });
+
+    if (IC) {
+      const x = (lefPct / 100) * CANVAS_W;
+      const y = (topPct / 100) * CANVAS_H;
+      const w = Math.max(20, ((rigPct - lefPct) / 100) * CANVAS_W);
+      const h = Math.max(20, ((botPct - topPct) / 100) * CANVAS_H);
+      IC.initCanvas("roi-canvas", {
+        x, y, width: w, height: h,
+        showOverlay: ena,
+        interactive: isController(),
+        placeholderText: "Click Capture Image (IMGGET) or Load Local Image",
+        onUpdate: (rx, ry, rw, rh) => {
+          if (!$("roi-top")) return;
+          $("roi-top").value = Math.round((ry / CANVAS_H) * 100);
+          $("roi-bot").value = Math.round(((ry + rh) / CANVAS_H) * 100);
+          $("roi-lef").value = Math.round((rx / CANVAS_W) * 100);
+          $("roi-rig").value = Math.round(((rx + rw) / CANVAS_W) * 100);
+        },
+        onCommit: (rx, ry, rw, rh) => {
+          commitRoiValues(
+            true,
+            (ry / CANVAS_H) * 100,
+            ((ry + rh) / CANVAS_H) * 100,
+            (rx / CANVAS_W) * 100,
+            ((rx + rw) / CANVAS_W) * 100,
+            false
+          );
+        },
+      });
+      if (state.roiImageBytes && state.roiImageBytes.length > 0) {
+        IC.setImageFromBytes("roi-canvas", state.roiImageBytes);
+      }
+    }
+
+    $("btn-sync-roi").onclick = () => syncGroup("roi");
+    $("btn-roi-trigger").onclick = () => sendCmd("SCNTRG1");
+
+    $("btn-roi-capture").onclick = async () => {
+      if (state.roiCapturing) return;
+      state.roiCapturing = true;
+      state.roiDiagnostic = "";
+      const overlay = $("roi-capture-overlay");
+      const overlayTxt = $("roi-capture-text");
+      if (overlay) overlay.classList.remove("hidden");
+      if (overlayTxt) overlayTxt.textContent = "Requesting image (IMGGET0T1R2F1Q99I)...";
+      $("btn-roi-capture").disabled = true;
+
+      try {
+        const res = await activeTransport().getImage(state.port, 0, 99, {
+          onProgress: ({ bytes, chunks }) => {
+            if (overlayTxt) {
+              const kb = (bytes / 1024).toFixed(1);
+              overlayTxt.textContent = `Receiving image... ${kb} KB (${chunks} chunk${chunks === 1 ? "" : "s"})`;
+            }
+          },
+        });
+        if (res.ok && res.imageData && res.imageData.length > 0) {
+          state.roiImageBytes = new Uint8Array(res.imageData);
+          state.storedImages.last = new Uint8Array(res.imageData);
+          if (IC) IC.setImageFromBytes("roi-canvas", state.roiImageBytes);
+          toast(`Image captured (${(res.imageData.length / 1024).toFixed(1)} KB ${res.ext.toUpperCase()})`, "ok");
+        } else {
+          state.roiDiagnostic = res.error || "No valid image received from reader.";
+          toast(state.roiDiagnostic, "err");
+        }
+      } catch (err) {
+        state.roiDiagnostic = err.message || String(err);
+        toast(`Image capture failed: ${state.roiDiagnostic}`, "err");
+      } finally {
+        state.roiCapturing = false;
+        if (state.page === "roi") renderPage();
+      }
+    };
+
+    $("btn-roi-load-ref").onclick = () => $("roi-ref-file").click();
+    $("roi-ref-file").onchange = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file || !IC) return;
+      try {
+        const bytes = await IC.setImageFromFile("roi-canvas", file);
+        state.roiImageBytes = bytes;
+        state.roiDiagnostic = "";
+        toast(`Loaded local reference image (${file.name})`, "ok");
+      } catch (err) {
+        toast(`Failed to load image: ${err.message}`, "err");
+      } finally {
+        e.target.value = "";
+      }
+    };
+
+    $("btn-roi-clear-img").onclick = () => {
+      state.roiImageBytes = null;
+      state.roiDiagnostic = "";
+      if (IC) IC.clearImage("roi-canvas");
+    };
+
+    $("btn-roi-max").onclick = () => {
+      if (IC) IC.setRectangleSize("roi-canvas", 0, 0, CANVAS_W, CANVAS_H, true);
+      else commitRoiValues(true, 0, 100, 0, 100, true);
+    };
+
+    const onInputChange = () => {
+      const en = $("roi-ena").checked;
+      const t = parseInt($("roi-top").value, 10) || 0;
+      const b = parseInt($("roi-bot").value, 10) || 100;
+      const l = parseInt($("roi-lef").value, 10) || 0;
+      const r = parseInt($("roi-rig").value, 10) || 100;
+      commitRoiValues(en, t, b, l, r, true);
+    };
+    ["roi-ena", "roi-top", "roi-bot", "roi-lef", "roi-rig"].forEach((id) => { $(id).onchange = onInputChange; });
+  }
+
+  // 6b. STORED IMAGES (Error Image 1, Error Image 2, Last Image)
+  function renderImages() {
+    const dis = roAttr();
+    const busy = state.storedImagesBusy;
+    const sel = state.storedImagesSelected;
+    const slots = [
+      { key: "err1", no: 1, title: "Error Image 1", canvasId: "img-thumb-err1" },
+      { key: "err2", no: 2, title: "Error Image 2", canvasId: "img-thumb-err2" },
+      { key: "last", no: 99, title: "Last Image", canvasId: "img-thumb-last" },
+    ];
+    const selBytes = state.storedImages[sel];
+
+    const slotCards = slots.map((s) => {
+      const bytes = state.storedImages[s.key];
+      const meta = bytes && bytes.length > 0
+        ? `${(bytes.length / 1024).toFixed(1)} KB`
+        : "Not captured";
+      return `
+        <div class="image-slot-card ${sel === s.key ? "is-selected" : ""}" data-img-slot="${s.key}">
+          <div class="image-slot-header">
+            <span>${esc(s.title)}</span>
+            <button type="button" class="btn btn-secondary btn-sm controller-only img-slot-fetch" data-slot-key="${s.key}" data-slot-no="${s.no}" ${dis || busy ? "disabled" : ""}>Capture</button>
+          </div>
+          <div class="canvas-stage">
+            <canvas id="${s.canvasId}" width="240" height="180"></canvas>
+          </div>
+          <div class="image-slot-meta">Slot #${s.no} &middot; ${esc(meta)}</div>
+        </div>
+      `;
+    }).join("");
+
+    return `
+      <div class="page-header">
+        <div><h1>Stored Images</h1><p>Retrieve buffered reader images via <code>IMGGET</code> (Error 1, Error 2, Last Image)</p></div>
+        <div class="page-actions">
+          <button class="btn btn-primary controller-only" id="btn-img-capture-all" ${dis || busy ? "disabled" : ""}>&#128247; Capture All 3</button>
+          <button class="btn btn-secondary" id="btn-img-save" ${!(selBytes && selBytes.length) ? "disabled" : ""}>Save Selected Image</button>
+        </div>
+      </div>
+
+      ${state.storedImagesDiagnostic ? `<div class="alert alert-warn"><strong>Transfer Diagnostic:</strong> ${esc(state.storedImagesDiagnostic)}</div>` : ""}
+
+      <div class="card">
+        <div class="card-title">
+          <span>Reader Image Slots</span>
+          <span id="img-progress-pill" class="pill ${busy ? "pill-info" : "pill-neutral"}">${busy ? "Transferring..." : "Click a thumbnail to preview"}</span>
+        </div>
+        <div class="images-thumb-grid">${slotCards}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Selected Image Preview</span>
+          <span class="muted small">${selBytes && selBytes.length ? `${(selBytes.length / 1024).toFixed(1)} KB` : "No image selected"}</span>
+        </div>
+        <div class="canvas-stage" style="max-width:720px;margin:0 auto;">
+          <canvas id="img-selected-canvas" width="660" height="495"></canvas>
+        </div>
+      </div>
+    `;
+  }
+
+  function bindImages() {
+    const IC = window.VoiImageCanvas;
+    const slotMeta = [
+      { key: "err1", no: 1, title: "Error Image 1", canvasId: "img-thumb-err1" },
+      { key: "err2", no: 2, title: "Error Image 2", canvasId: "img-thumb-err2" },
+      { key: "last", no: 99, title: "Last Image", canvasId: "img-thumb-last" },
+    ];
+
+    if (IC) {
+      for (const s of slotMeta) {
+        IC.initCanvas(s.canvasId, { showOverlay: false, interactive: false, placeholderText: "No image" });
+        if (state.storedImages[s.key] && state.storedImages[s.key].length > 0) {
+          IC.setImageFromBytes(s.canvasId, state.storedImages[s.key]);
+        }
+      }
+      IC.initCanvas("img-selected-canvas", {
+        showOverlay: false,
+        interactive: false,
+        placeholderText: "Capture an image and click a thumbnail above to preview",
+      });
+      const selBytes = state.storedImages[state.storedImagesSelected];
+      if (selBytes && selBytes.length > 0) {
+        IC.setImageFromBytes("img-selected-canvas", selBytes);
+      }
+    }
+
+    const fetchSlots = async (targets) => {
+      if (state.storedImagesBusy) return;
+      state.storedImagesBusy = true;
+      state.storedImagesDiagnostic = "";
+      renderPage();
+
+      let okCount = 0;
+      const errors = [];
+      try {
+        for (const t of targets) {
+          const pill = $("img-progress-pill");
+          if (pill) pill.textContent = `Capturing ${t.title}...`;
+          const res = await activeTransport().getImage(state.port, 0, t.no, {
+            onProgress: ({ bytes, chunks }) => {
+              const p = $("img-progress-pill");
+              if (p) p.textContent = `${t.title}: ${(bytes / 1024).toFixed(1)} KB (${chunks} chunk${chunks === 1 ? "" : "s"})`;
+            },
+          });
+          if (res.ok && res.imageData && res.imageData.length > 0) {
+            state.storedImages[t.key] = new Uint8Array(res.imageData);
+            if (t.key === "last") state.roiImageBytes = new Uint8Array(res.imageData);
+            state.storedImagesSelected = t.key;
+            okCount++;
+          } else {
+            errors.push(`${t.title}: ${res.error || "No image"}`);
+          }
+        }
+        if (errors.length > 0) {
+          state.storedImagesDiagnostic = errors.join(" | ");
+        }
+        if (okCount > 0) {
+          toast(`Captured ${okCount}/${targets.length} image(s)`, "ok");
+        } else {
+          toast(errors[0] || "No images received", "err");
+        }
+      } catch (err) {
+        state.storedImagesDiagnostic = err.message || String(err);
+        toast(`Capture error: ${state.storedImagesDiagnostic}`, "err");
+      } finally {
+        state.storedImagesBusy = false;
+        if (state.page === "images") renderPage();
+      }
+    };
+
+    $("btn-img-capture-all").onclick = () => fetchSlots(slotMeta);
+
+    document.querySelectorAll(".img-slot-fetch").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const key = btn.dataset.slotKey;
+        const found = slotMeta.find((s) => s.key === key);
+        if (found) fetchSlots([found]);
+      };
+    });
+
+    document.querySelectorAll(".image-slot-card").forEach((card) => {
+      card.onclick = () => {
+        state.storedImagesSelected = card.dataset.imgSlot;
+        renderPage();
+      };
+    });
+
+    $("btn-img-save").onclick = () => {
+      const bytes = state.storedImages[state.storedImagesSelected];
+      if (!bytes || !bytes.length) return toast("No image selected to save", "err");
+      const { mimeType, ext } = IC ? IC.detectMime(bytes) : { mimeType: "image/jpeg", ext: "jpg" };
+      const filename = `VOI_${state.storedImagesSelected}_${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.${ext}`;
+      const blob = new Blob([bytes], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(`Saved ${filename}`, "ok");
+    };
   }
 
   // 7. DATA FORMATTING

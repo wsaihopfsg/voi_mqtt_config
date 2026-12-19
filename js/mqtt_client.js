@@ -59,6 +59,7 @@
       // Per-port command serialization
       this._portChains = {};
       this._pending = {};
+      this._rawCapture = {};
       this._spbSeq = 0;
 
       if (typeof window !== "undefined") {
@@ -441,6 +442,12 @@
       }
       this.gatewayOnline = true;
 
+      // Raw binary capture mode (e.g. IMGGET JPEG stream) — preserve raw bytes without UTF-8 decoding
+      if (this._rawCapture[port]) {
+        this._rawCapture[port](u8);
+        return;
+      }
+
       let serialText = text;
       let hwTs = null;
       try {
@@ -477,6 +484,10 @@
       try {
         const rawBytes = global.SparkplugCodec.extractSerialBytes(u8);
         if (!rawBytes) return;
+        if (this._rawCapture[port]) {
+          this._rawCapture[port](rawBytes);
+          return;
+        }
         const serialText = global.SparkplugCodec.bytesToLatin1(rawBytes);
         this._dispatchSerialRx(port, topic, serialText, null);
       } catch (err) {
@@ -722,6 +733,122 @@
         this._emitStatus();
       }
       return res;
+    }
+
+    async getImage(port = 1, imageType = 0, imageNo = 99, { onProgress = null } = {}) {
+      const IC = global.VoiImageCanvas;
+      const cmdStr = `IMGGET${Number(imageType)}T1R2F1Q${Number(imageNo)}I`;
+      const frame = global.VoiProtocol.frameWriteCommand(cmdStr, true);
+
+      return this._enqueue(port, () => new Promise((resolve) => {
+        const chunks = [];
+        let totalLen = 0;
+        let settled = false;
+        let firstTimer = null;
+        let idleTimer = null;
+        let maxTimer = null;
+
+        const merge = () => {
+          const out = new Uint8Array(totalLen);
+          let off = 0;
+          for (const c of chunks) { out.set(c, off); off += c.length; }
+          return out;
+        };
+
+        const finish = (timedOut) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(firstTimer);
+          clearTimeout(idleTimer);
+          clearTimeout(maxTimer);
+          delete this._rawCapture[port];
+
+          const buf = merge();
+          const extracted = IC ? IC.extractImageFromResponse(buf) : null;
+          const hexHeader = IC ? IC.hexPreview(buf, 24) : "";
+          if (extracted) {
+            this._emitLog("rx", port, "IMGGET", `#${imageNo}: ${extracted.imageData.length} bytes (${extracted.mimeType}) in ${chunks.length} MQTT chunk(s)`);
+            resolve({
+              ok: true,
+              imageData: extracted.imageData,
+              mimeType: extracted.mimeType,
+              ext: extracted.ext,
+              byteCount: buf.length,
+              chunks: chunks.length,
+              hexHeader,
+            });
+            return;
+          }
+          const errMsg = buf.length === 0
+            ? "No image data received over MQTT (timeout — ensure reader has an image in buffer)"
+            : `Received ${buf.length} bytes across ${chunks.length} MQTT chunk(s) without valid JPEG/PNG/BMP markers (Header: ${hexHeader}). ICDM MQTT_ASCII firmware may be altering binary bytes.`;
+          this._emitLog("err", port, "IMGGET", errMsg);
+          resolve({
+            ok: false,
+            imageData: new Uint8Array(0),
+            mimeType: "image/jpeg",
+            ext: "jpg",
+            byteCount: buf.length,
+            chunks: chunks.length,
+            hexHeader,
+            error: errMsg,
+          });
+        };
+
+        const armIdle = (ms = 1200) => {
+          clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => finish(false), ms);
+        };
+
+        this._rawCapture[port] = (chunk) => {
+          if (settled || !chunk || !chunk.length) return;
+          clearTimeout(firstTimer);
+          chunks.push(new Uint8Array(chunk));
+          totalLen += chunk.length;
+          if (onProgress) onProgress({ bytes: totalLen, chunks: chunks.length });
+
+          const buf = merge();
+          const extracted = IC ? IC.extractImageFromResponse(buf) : null;
+          if (extracted) {
+            if (buf.length >= 2 && buf[buf.length - 2] === 0x3B && buf[buf.length - 1] === 0x03) {
+              finish(false);
+              return;
+            }
+            armIdle(250);
+            return;
+          }
+          if (buf.length >= 9 && buf.length < 128 && buf[0] === 0x02) {
+            const end2 = buf[buf.length - 2];
+            const end1 = buf[buf.length - 1];
+            const stByte = buf[buf.length - 3];
+            if (end2 === 0x3B && end1 === 0x03 && (stByte === 0x15 || stByte === 0x05)) {
+              finish(false);
+              return;
+            }
+          }
+          armIdle(1200);
+        };
+
+        try {
+          this._publishSerial(port, frame);
+        } catch (err) {
+          delete this._rawCapture[port];
+          resolve({
+            ok: false,
+            imageData: new Uint8Array(0),
+            mimeType: "image/jpeg",
+            ext: "jpg",
+            byteCount: 0,
+            chunks: 0,
+            hexHeader: "",
+            error: err.message,
+          });
+          return;
+        }
+
+        firstTimer = setTimeout(() => finish(true), 6000);
+        maxTimer = setTimeout(() => finish(true), 40000);
+      }));
     }
   }
 

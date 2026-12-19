@@ -99,6 +99,21 @@
       this._frameBuf = [];
       this._barcodeBuf = [];
       this._barcodeTimer = null;
+      this._rawCapture = null;
+    }
+
+    startRawCapture(handler) {
+      if (this._barcodeTimer) {
+        clearTimeout(this._barcodeTimer);
+        this._barcodeTimer = null;
+      }
+      this._barcodeBuf = [];
+      this.abortFrame();
+      this._rawCapture = handler;
+    }
+
+    stopRawCapture() {
+      this._rawCapture = null;
     }
 
     abortFrame() {
@@ -111,6 +126,10 @@
 
     push(chunk) {
       if (!chunk || !chunk.length) return;
+      if (this._rawCapture) {
+        this._rawCapture(chunk);
+        return;
+      }
       for (let i = 0; i < chunk.length; i++) {
         const byte = chunk[i];
 
@@ -650,6 +669,146 @@
       const res = await this.sendCommand(port, global.VoiProtocol.COMMANDS.RESTORE_FACTORY_DEFAULTS, false, 2.0);
       if (res.ok) { this.dirtyPorts[1] = false; this._emitStatus(); }
       return res;
+    }
+
+    async captureRawResponse(cmdBytes, {
+      firstByteTimeoutMs = 4000,
+      idleTimeoutMs = 700,
+      maxTimeoutMs = 35000,
+      checkComplete = null,
+      onProgress = null,
+    } = {}) {
+      if (!this.port || !this._writer) {
+        return { data: new Uint8Array(0), chunks: 0, timedOut: true };
+      }
+      return this._enqueue(async () => {
+        if (!this.port || !this._writer) {
+          return { data: new Uint8Array(0), chunks: 0, timedOut: true };
+        }
+        const chunks = [];
+        let totalLen = 0;
+
+        const merge = () => {
+          const out = new Uint8Array(totalLen);
+          let off = 0;
+          for (const c of chunks) { out.set(c, off); off += c.length; }
+          return out;
+        };
+
+        return new Promise(async (resolve) => {
+          let settled = false;
+          let firstTimer = null;
+          let idleTimer = null;
+          let maxTimer = null;
+
+          const finish = (timedOut) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(firstTimer);
+            clearTimeout(idleTimer);
+            clearTimeout(maxTimer);
+            this._demux.stopRawCapture();
+            resolve({ data: merge(), chunks: chunks.length, timedOut });
+          };
+
+          const armIdle = (ms = idleTimeoutMs) => {
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => finish(false), ms);
+          };
+
+          this._demux.startRawCapture((chunk) => {
+            if (settled) return;
+            clearTimeout(firstTimer);
+            chunks.push(new Uint8Array(chunk));
+            totalLen += chunk.length;
+            if (onProgress) onProgress({ bytes: totalLen, chunks: chunks.length });
+            if (checkComplete) {
+              const status = checkComplete(merge());
+              if (status === "complete" || status === "abort") {
+                finish(false);
+                return;
+              }
+              if (status === "post_idle") {
+                armIdle(180);
+                return;
+              }
+            }
+            armIdle(idleTimeoutMs);
+          });
+
+          firstTimer = setTimeout(() => finish(true), firstByteTimeoutMs);
+          maxTimer = setTimeout(() => finish(true), maxTimeoutMs);
+
+          try {
+            await this._writer.write(cmdBytes);
+          } catch (_) {
+            finish(true);
+          }
+        });
+      });
+    }
+
+    async getImage(_port = 1, imageType = 0, imageNo = 99, { onProgress = null } = {}) {
+      if (!this.port || !this._writer) {
+        return { ok: false, imageData: new Uint8Array(0), mimeType: "image/jpeg", ext: "jpg", byteCount: 0, hexHeader: "", error: "Serial port not connected" };
+      }
+      const cmdStr = `IMGGET${Number(imageType)}T1R2F1Q${Number(imageNo)}I`;
+      const framed = global.VoiProtocol.frameWriteCommand(cmdStr, true);
+      const cmdBytes = stringToBytes(framed);
+      this._emitLog("tx", "COM/tty", JSON.stringify(framed));
+
+      const IC = global.VoiImageCanvas;
+      const res = await this.captureRawResponse(cmdBytes, {
+        firstByteTimeoutMs: 4000,
+        idleTimeoutMs: 700,
+        maxTimeoutMs: 35000,
+        onProgress,
+        checkComplete: (buf) => {
+          const extracted = IC ? IC.extractImageFromResponse(buf) : null;
+          if (extracted) {
+            if (buf.length >= 2 && buf[buf.length - 2] === 0x3B && buf[buf.length - 1] === 0x03) {
+              return "complete";
+            }
+            return "post_idle";
+          }
+          if (buf.length >= 9 && buf.length < 128 && buf[0] === 0x02) {
+            const end2 = buf[buf.length - 2];
+            const end1 = buf[buf.length - 1];
+            const stByte = buf[buf.length - 3];
+            if (end2 === 0x3B && end1 === 0x03 && (stByte === 0x15 || stByte === 0x05)) {
+              return "abort";
+            }
+          }
+          return false;
+        },
+      });
+
+      const extracted = IC ? IC.extractImageFromResponse(res.data) : null;
+      const hexHeader = IC ? IC.hexPreview(res.data, 24) : "";
+      if (extracted) {
+        this._emitLog("rx", "COM/tty", `IMGGET #${imageNo}: ${extracted.imageData.length} bytes (${extracted.mimeType})`);
+        return {
+          ok: true,
+          imageData: extracted.imageData,
+          mimeType: extracted.mimeType,
+          ext: extracted.ext,
+          byteCount: res.data.length,
+          hexHeader,
+        };
+      }
+      const errMsg = res.data.length === 0
+        ? "No image data received (timeout — ensure reader has an image in buffer)"
+        : `Received ${res.data.length} bytes without valid JPEG/PNG/BMP markers (Header: ${hexHeader})`;
+      this._emitLog("err", "COM/tty", errMsg);
+      return {
+        ok: false,
+        imageData: new Uint8Array(0),
+        mimeType: "image/jpeg",
+        ext: "jpg",
+        byteCount: res.data.length,
+        hexHeader,
+        error: errMsg,
+      };
     }
   }
 
