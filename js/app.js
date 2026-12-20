@@ -2148,7 +2148,10 @@
           ${["QRYSYS", "128*", "QRC*", "SCN*", "SCNTRG1", "SCNMOD0", "SCNTCE1", "SCNTCT2A54", "SCNTCP2A50"].map((c) => `<button class="btn btn-secondary btn-sm cli-preset" data-cmd="${c}">${c}</button>`).join("")}
         </div>
         <div id="cli-response" class="card" style="margin-top:12px;margin-bottom:0;background:var(--surface-alt);font-family:monospace;font-size:12.5px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
-          <div id="cli-response-text" style="white-space:pre-wrap;word-break:break-all;flex:1;">Ready.</div>
+          <div style="flex:1;min-width:0;">
+            <div id="cli-response-text" style="white-space:pre-wrap;word-break:break-all;">Ready.</div>
+            <div id="cli-response-detail" style="display:none;margin-top:6px;font-family:inherit;font-size:12px;color:var(--muted);"></div>
+          </div>
           <span id="cli-response-sts" class="pill pill-neutral" style="flex-shrink:0;display:none;"></span>
         </div>
       </div>
@@ -2169,18 +2172,29 @@
   }
 
   function bindCli() {
-    const setCliStatus = (label, pillClass, title = "") => {
+    const setCliStatus = (label, pillClass, detailText = "") => {
       const stsEl = $("cli-response-sts");
-      if (!stsEl) return;
-      if (!label) {
-        stsEl.style.display = "none";
-        stsEl.textContent = "";
-        return;
+      const detailEl = $("cli-response-detail");
+      if (stsEl) {
+        if (!label) {
+          stsEl.style.display = "none";
+          stsEl.textContent = "";
+        } else {
+          stsEl.style.display = "inline-block";
+          stsEl.className = `pill ${pillClass}`;
+          stsEl.textContent = label;
+          stsEl.title = detailText;
+        }
       }
-      stsEl.style.display = "inline-block";
-      stsEl.className = `pill ${pillClass}`;
-      stsEl.textContent = label;
-      stsEl.title = title;
+      if (detailEl) {
+        if (detailText) {
+          detailEl.style.display = "block";
+          detailEl.textContent = detailText;
+        } else {
+          detailEl.style.display = "none";
+          detailEl.textContent = "";
+        }
+      }
     };
 
     $("cli-form").onsubmit = async (e) => {
@@ -2188,20 +2202,28 @@
       const cmd = $("cli-input").value.trim();
       if (!cmd) return;
       $("cli-response-text").textContent = "Sending...";
-      setCliStatus("...", "pill-neutral");
+      setCliStatus("...", "pill-neutral", "");
       if ($("cli-kind").value === "raw") {
         await triggerRaw(cmd);
         $("cli-response-text").textContent = `Sent raw payload: ${cmd}`;
-        setCliStatus("SENT", "pill-info", "Raw ASCII payload sent");
+        setCliStatus("SENT", "pill-info", "");
       } else {
         const res = await sendCmd(cmd, false);
         $("cli-response-text").textContent = res.clean || res.error || (res.ok ? "OK" : `Status: ${res.status}`);
         if (res.status === "ack" || res.status === "ok") {
-          setCliStatus(res.statusHex ? `OK (0x${res.statusHex})` : "OK", "pill-ok", res.statusDesc || "Good command processed");
+          setCliStatus(res.statusHex ? `OK (0x${res.statusHex})` : "OK", "pill-ok", "");
         } else if (res.status === "nak") {
-          setCliStatus(`NAK (0x${res.statusHex || "15"})`, "pill-err", res.statusDesc || "Data out of range or invalid query");
+          setCliStatus(
+            `NAK (0x${res.statusHex || "15"})`,
+            "pill-err",
+            "Indicates a good configuration command with its Data field entry out of the allowable range for this Tag and SubTag combination, or an invalid query command."
+          );
         } else if (res.status === "enq" || res.status === "unsupported") {
-          setCliStatus(`ENQ (0x${res.statusHex || "05"})`, "pill-warn", res.statusDesc || "Invalid Tag or SubTag");
+          setCliStatus(
+            `ENQ (0x${res.statusHex || "05"})`,
+            "pill-warn",
+            "Indicates an invalid Tag or SubTag command."
+          );
         } else {
           setCliStatus((res.status || "ERROR").toUpperCase(), "pill-err", res.error || "");
         }
