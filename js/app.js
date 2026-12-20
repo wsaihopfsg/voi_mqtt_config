@@ -2148,11 +2148,11 @@
           ${["QRYSYS", "128*", "QRC*", "SCN*", "SCNTRG1", "SCNMOD0", "SCNTCE1", "SCNTCT2A54", "SCNTCP2A50"].map((c) => `<button class="btn btn-secondary btn-sm cli-preset" data-cmd="${c}">${c}</button>`).join("")}
         </div>
         <div id="cli-response" class="card" style="margin-top:12px;margin-bottom:0;background:var(--surface-alt);font-family:monospace;font-size:12.5px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
-          <div style="flex:1;min-width:0;">
-            <div id="cli-response-text" style="white-space:pre-wrap;word-break:break-all;">Ready.</div>
-            <div id="cli-response-detail" style="display:none;margin-top:6px;font-family:inherit;font-size:12px;color:var(--muted);"></div>
+          <div id="cli-response-text" style="flex:1;min-width:0;white-space:pre-wrap;word-break:break-all;">Ready.</div>
+          <div style="display:flex;flex-direction:column;align-items:flex-end;flex-shrink:0;text-align:right;max-width:240px;">
+            <span id="cli-response-sts" class="pill pill-neutral" style="display:none;"></span>
+            <div id="cli-response-detail" style="display:none;margin-top:4px;font-family:inherit;font-size:11.5px;color:var(--muted);"></div>
           </div>
-          <span id="cli-response-sts" class="pill pill-neutral" style="flex-shrink:0;display:none;"></span>
         </div>
       </div>
       <div class="card"><div class="card-title">Live Traffic Log</div><div id="cli-terminal" class="terminal">${logLines || '<div class="muted">No traffic yet...</div>'}</div></div>
@@ -2213,17 +2213,9 @@
         if (res.status === "ack" || res.status === "ok") {
           setCliStatus(res.statusHex ? `OK (0x${res.statusHex})` : "OK", "pill-ok", "");
         } else if (res.status === "nak") {
-          setCliStatus(
-            `NAK (0x${res.statusHex || "15"})`,
-            "pill-err",
-            "Indicates a good configuration command with its Data field entry out of the allowable range for this Tag and SubTag combination, or an invalid query command."
-          );
+          setCliStatus(`NAK (0x${res.statusHex || "15"})`, "pill-err", "Command OK but wrong parameter");
         } else if (res.status === "enq" || res.status === "unsupported") {
-          setCliStatus(
-            `ENQ (0x${res.statusHex || "05"})`,
-            "pill-warn",
-            "Indicates an invalid Tag or SubTag command."
-          );
+          setCliStatus(`ENQ (0x${res.statusHex || "05"})`, "pill-warn", "Wrong command");
         } else {
           setCliStatus((res.status || "ERROR").toUpperCase(), "pill-err", res.error || "");
         }
