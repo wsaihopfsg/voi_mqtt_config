@@ -65,13 +65,26 @@
 
   function parseVoiResponse(rawText) {
     const hasAck = rawText.includes(ACK);
-    const hasNak = rawText.includes(NAK);
+    const hasNak15 = rawText.includes(NAK);
+    const hasNak16 = rawText.includes("\x16");
     const hasEnq = rawText.includes(ENQ);
 
     let status = "ok";
-    if (hasNak) status = "nak";
-    else if (hasEnq) status = "unsupported";
-    else if (hasAck) status = "ack";
+    let statusHex = "";
+    let statusDesc = "OK";
+    if (hasNak15 || hasNak16) {
+      status = "nak";
+      statusHex = hasNak15 ? "15" : "16";
+      statusDesc = "NAK — Data out of range / invalid query";
+    } else if (hasEnq) {
+      status = "enq";
+      statusHex = "05";
+      statusDesc = "ENQ — Invalid Tag or SubTag";
+    } else if (hasAck) {
+      status = "ack";
+      statusHex = "06";
+      statusDesc = "OK (ACK)";
+    }
 
     let body = rawText;
     const idx = body.indexOf(RESP_HEADER);
@@ -83,10 +96,12 @@
       if (etxIdx >= 0) body = body.slice(0, etxIdx);
     }
 
-    const clean = body.replace(/[\x05\x06\x15]/g, "");
+    const clean = body.replace(/[\x05\x06\x15\x16]/g, "");
     return {
       ok: status === "ack" || status === "ok",
       status,
+      statusHex,
+      statusDesc,
       raw: rawText,
       body,
       clean,
