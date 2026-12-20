@@ -442,9 +442,9 @@
       }
       this.gatewayOnline = true;
 
-      // Raw binary capture mode (e.g. IMGGET JPEG stream) — preserve raw bytes without UTF-8 decoding
+      // Raw binary capture mode (e.g. IMGGET JPEG stream) — unwrap ICDM JSON envelope at Latin-1 byte level without UTF-8 corruption
       if (this._rawCapture[port]) {
-        this._rawCapture[port](u8);
+        this._rawCapture[port](this._unwrapIcdmChunk(u8));
         return;
       }
 
@@ -459,6 +459,67 @@
       } catch (_) {}
 
       this._dispatchSerialRx(port, topic, serialText, hwTs);
+    }
+
+    /**
+     * ICDM-RX/TCP MQTT_ASCII 0.03 publishes serial RX as:
+     *   {"port": 1, "data": "<raw Latin-1 bytes + JSON escapes>", "timestamp": 12345}
+     * Standard UTF-8 TextDecoder / JSON.parse corrupts raw 0x80-0xFF JPEG bytes into U+FFFD,
+     * so we unwrap the JSON "data" string directly in Latin-1 (preserving every 0x00-0xFF byte).
+     */
+    _unwrapIcdmChunk(u8) {
+      if (!u8 || !u8.length || u8[0] !== 0x7B) return u8; // not JSON '{' -> already raw binary
+      const latin1 = global.SparkplugCodec.bytesToLatin1(u8);
+      const dataKeyMatch = latin1.match(/"data"\s*:\s*"/);
+      if (!dataKeyMatch) return u8;
+
+      const start = dataKeyMatch.index + dataKeyMatch[0].length;
+      // Find the true closing quote of "data" (anchored at the end of the JSON object)
+      let end = -1;
+      const tailTsMatch = latin1.match(/"\s*,\s*"timestamp"\s*:\s*\d+\s*\}\s*$/);
+      if (tailTsMatch && tailTsMatch.index >= start) {
+        end = tailTsMatch.index;
+      } else {
+        const tailEndMatch = latin1.match(/"\s*\}\s*$/);
+        if (tailEndMatch && tailEndMatch.index >= start) {
+          end = tailEndMatch.index;
+        }
+      }
+      if (end < start) return u8;
+
+      const inner = latin1.slice(start, end);
+      let out = "";
+      let i = 0;
+      while (i < inner.length) {
+        const ch = inner[i];
+        if (ch === "\\" && i + 1 < inner.length) {
+          const nxt = inner[i + 1];
+          if (nxt === '"' || nxt === "\\" || nxt === "/") { out += nxt; i += 2; continue; }
+          if (nxt === "a") { out += "\x07"; i += 2; continue; }
+          if (nxt === "b") { out += "\x08"; i += 2; continue; }
+          if (nxt === "t") { out += "\x09"; i += 2; continue; }
+          if (nxt === "n") { out += "\x0A"; i += 2; continue; }
+          if (nxt === "v") { out += "\x0B"; i += 2; continue; }
+          if (nxt === "f") { out += "\x0C"; i += 2; continue; }
+          if (nxt === "r") { out += "\x0D"; i += 2; continue; }
+          if (nxt === "0") { out += "\x00"; i += 2; continue; }
+          if (nxt === "u" && i + 5 < inner.length) {
+            const hex4 = inner.slice(i + 2, i + 6);
+            if (/^[0-9a-fA-F]{4}$/.test(hex4)) {
+              out += String.fromCharCode(parseInt(hex4, 16) & 0xFF);
+              i += 6;
+              continue;
+            }
+          }
+          // Non-standard escape (e.g. raw 0x5C followed by another byte) -> preserve literal backslash
+          out += "\\";
+          i++;
+          continue;
+        }
+        out += ch;
+        i++;
+      }
+      return global.SparkplugCodec.latin1ToBytes(out);
     }
 
     _handleSparkplugMessage(topic, u8) {
@@ -798,7 +859,7 @@
           });
         };
 
-        const armIdle = (ms = 1200) => {
+        const armIdle = (ms = 2000) => {
           clearTimeout(idleTimer);
           idleTimer = setTimeout(() => finish(false), ms);
         };
@@ -817,7 +878,7 @@
               finish(false);
               return;
             }
-            armIdle(250);
+            armIdle(350);
             return;
           }
           if (buf.length >= 9 && buf.length < 128 && buf[0] === 0x02) {
@@ -829,7 +890,7 @@
               return;
             }
           }
-          armIdle(1200);
+          armIdle(2000);
         };
 
         try {
