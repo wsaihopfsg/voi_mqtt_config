@@ -1028,6 +1028,51 @@ input.sim-mismatch {
   }
 }
 
+/* ---------------- Compact Read Results Table ---------------- */
+.results-table th,
+.results-table td {
+  padding: 7px 8px;
+  vertical-align: top;
+}
+.results-table .col-time {
+  width: 1%;
+  white-space: nowrap;
+}
+.results-table .res-time {
+  font-weight: 600;
+  font-size: 12.5px;
+  line-height: 1.25;
+}
+.results-table .res-date {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.25;
+}
+.results-table .col-port {
+  width: 1%;
+  white-space: nowrap;
+  text-align: center;
+}
+.results-table .res-port-pill {
+  padding: 2px 7px;
+  font-size: 11.5px;
+}
+.results-table .col-result {
+  width: 98%;
+  word-break: break-all;
+}
+.results-table .col-result code {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+@media (max-width: 640px) {
+  .results-table th,
+  .results-table td {
+    padding: 6px 6px;
+  }
+}
+
+
 
 
 
