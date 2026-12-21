@@ -842,7 +842,8 @@ body.monitor-mode .controller-only {
 .ai-row textarea {
   flex: 1;
   min-width: 220px;
-  min-height: 58px;
+  min-height: 110px;
+  line-height: 1.45;
   resize: vertical;
   font-family: inherit;
 }
