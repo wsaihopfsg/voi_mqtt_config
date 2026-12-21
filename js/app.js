@@ -564,12 +564,15 @@
 
   // 2. READ RESULTS
   function renderResults() {
+    const isSerial = activeMode === "serial";
     const rows = state.scans.map((s) => `
       <tr>
-        <td>${esc(s.date)}</td>
-        <td>${esc(s.time)}</td>
-        <td><span class="pill pill-info">Port ${s.port}</span></td>
-        <td><code>${esc(s.data)}</code></td>
+        <td class="col-time">
+          <div class="res-time">${esc(s.time)}</div>
+          <div class="res-date">${esc(s.date)}</div>
+        </td>
+        <td class="col-port"><span class="pill pill-info res-port-pill">${isSerial ? "COM" : esc(s.port)}</span></td>
+        <td class="col-result"><code>${esc(s.data)}</code></td>
       </tr>
     `).join("");
 
@@ -586,9 +589,9 @@
       </div>
       <div class="card">
         <div class="table-wrap">
-          <table>
-            <thead><tr><th>Date</th><th>Time</th><th>Port</th><th>Result</th></tr></thead>
-            <tbody>${rows || '<tr><td colspan="4" class="muted">Waiting for barcode scans...</td></tr>'}</tbody>
+          <table class="results-table">
+            <thead><tr><th class="col-time">Time</th><th class="col-port">Port</th><th class="col-result">Result</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="3" class="muted">Waiting for barcode scans...</td></tr>'}</tbody>
           </table>
         </div>
       </div>
