@@ -1830,11 +1830,13 @@
 
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
           <select id="dfm-add-select" style="flex:1;min-width:220px;">${cmdOptions}</select>
-          <button class="btn btn-secondary" id="dfm-add-btn">+ Add Step</button>
-          <button class="btn btn-primary controller-only" id="dfm-send-btn" ${dis}>Send Sequence</button>
-          <button class="btn btn-secondary controller-only" id="dfm-clear-btn" ${dis}>Clear on Device</button>
+          <div class="dfm-btn-group">
+            <button class="btn btn-secondary" id="dfm-add-btn">+ Step</button>
+            <button class="btn btn-primary controller-only" id="dfm-send-btn" ${dis}>Send Steps</button>
+            <button class="btn btn-secondary controller-only" id="dfm-clear-btn" ${dis}>Clear Device</button>
+          </div>
         </div>
-        ${stepHtml || '<p class="muted small">No formatting steps added yet. Use the AI Assistant above or click + Add Step.</p>'}
+        ${stepHtml || '<p class="muted small">No formatting steps added yet. Use the AI Assistant above or click + Step.</p>'}
         ${hexBody ? `<div class="dfm-hex-bar" id="dfm-hex-bar"><strong>Generated DFM Hex:</strong> <code>069999999999${esc(hexBody)}</code></div>` : ""}
       </div>
       <div class="grid-2">
