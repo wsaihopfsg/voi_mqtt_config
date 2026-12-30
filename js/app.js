@@ -2160,7 +2160,13 @@
           </div>
         </div>
       </div>
-      <div class="card"><div class="card-title">Live Traffic Log</div><div id="cli-terminal" class="terminal">${logLines || '<div class="muted">No traffic yet...</div>'}</div></div>
+      <div class="card">
+        <div class="card-title">
+          <span>Live Traffic Log</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-cli-clear-log">Clear Log</button>
+        </div>
+        <div id="cli-terminal" class="terminal">${logLines || '<div class="muted">No traffic yet...</div>'}</div>
+      </div>
     `;
   }
 
@@ -2172,6 +2178,7 @@
   function appendCliLog(entry) {
     const term = $("cli-terminal");
     if (!term) return;
+    if (term.querySelector(".muted")) term.innerHTML = "";
     term.insertAdjacentHTML("beforeend", formatLogLine(entry));
     term.scrollTop = term.scrollHeight;
   }
@@ -2227,6 +2234,11 @@
       }
     };
     document.querySelectorAll(".cli-preset").forEach((b) => { b.onclick = () => { $("cli-input").value = b.dataset.cmd; $("cli-kind").value = "framed"; }; });
+    $("btn-cli-clear-log").onclick = () => {
+      state.logs = [];
+      const term = $("cli-terminal");
+      if (term) term.innerHTML = '<div class="muted">No traffic yet...</div>';
+    };
     const term = $("cli-terminal"); if (term) term.scrollTop = term.scrollHeight;
   }
 
