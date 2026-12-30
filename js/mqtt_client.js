@@ -61,6 +61,7 @@
       this._pending = {};
       this._rawCapture = {};
       this._spbSeq = 0;
+      this.txPacing = { chunkSize: 32, delayMs: 20 };
 
       if (typeof window !== "undefined") {
         window.addEventListener("beforeunload", () => {
@@ -606,9 +607,16 @@
       return this._formatTopic(this.config.pubTopicTemplate || "port{port}/rx", port);
     }
 
-    _publishSerial(port, payloadStr) {
+    setTxPacing({ chunkSize, delayMs } = {}) {
+      const sz = Math.max(0, Math.min(4096, parseInt(chunkSize, 10) || 0));
+      const dl = Math.max(0, Math.min(2000, parseInt(delayMs, 10) || 0));
+      this.txPacing = { chunkSize: sz, delayMs: dl };
+    }
+
+    async _publishSerial(port, payloadStr) {
       this._assertController();
       const topic = this._rxTopic(port);
+      let chunkCount = 1;
 
       if (this.config.mode === "sparkplug") {
         this._spbSeq = (this._spbSeq + 1) & 0xFF;
@@ -618,10 +626,26 @@
       } else {
         // ICDM-RX/TCP MQTT_ASCII 0.03 forwards the raw MQTT payload bytes verbatim to RS-232
         const rawBytes = global.SparkplugCodec.latin1ToBytes(payloadStr);
-        this.client.publish(topic, rawBytes, { qos: this.config.qos });
+        const sz = this.txPacing?.chunkSize || 0;
+        const dl = this.txPacing?.delayMs || 0;
+        if (!sz || rawBytes.length <= sz) {
+          this.client.publish(topic, rawBytes, { qos: this.config.qos });
+        } else {
+          chunkCount = 0;
+          for (let off = 0; off < rawBytes.length; off += sz) {
+            this._assertController();
+            const slice = rawBytes.subarray(off, Math.min(off + sz, rawBytes.length));
+            this.client.publish(topic, slice, { qos: this.config.qos });
+            chunkCount++;
+            if (off + sz < rawBytes.length && dl > 0) {
+              await new Promise((r) => setTimeout(r, dl));
+            }
+          }
+        }
       }
 
-      this._emitLog("tx", port, topic, JSON.stringify(payloadStr));
+      const suffix = chunkCount > 1 ? ` [${chunkCount} chunks]` : "";
+      this._emitLog("tx", port, topic, JSON.stringify(payloadStr) + suffix);
       return topic;
     }
 
@@ -634,32 +658,43 @@
 
     async sendRawTrigger(port, rawText) {
       return this._enqueue(port, async () => {
-        const topic = this._publishSerial(port, rawText);
+        const topic = await this._publishSerial(port, rawText);
         return { ok: true, topic, sent: rawText };
       });
     }
 
     async exchangeFrame(port, frame, timeoutSec = null) {
       const waitMs = Math.round((timeoutSec || this.config?.timeoutSec || 5.0) * 1000);
-      return this._enqueue(port, () => new Promise((resolve) => {
+      return this._enqueue(port, () => new Promise(async (resolve) => {
         let topic = "";
-        try {
-          topic = this._publishSerial(port, frame);
-        } catch (err) {
-          return resolve({ ok: false, status: "error", error: err.message, raw: "", body: "", clean: "" });
-        }
-
         const pending = {
           done: false,
           startedFrame: false,
           buffer: "",
+          timer: null,
           resolve: (rawResp) => {
             delete this._pending[port];
             const parsed = global.VoiProtocol.parseVoiResponse(rawResp);
             parsed.topic = topic;
             resolve(parsed);
           },
-          timer: setTimeout(() => {
+        };
+        this._pending[port] = pending;
+
+        try {
+          topic = await this._publishSerial(port, frame);
+        } catch (err) {
+          if (!pending.done) {
+            pending.done = true;
+            clearTimeout(pending.timer);
+            delete this._pending[port];
+            resolve({ ok: false, status: "error", error: err.message, raw: "", body: "", clean: "" });
+          }
+          return;
+        }
+
+        if (!pending.done) {
+          pending.timer = setTimeout(() => {
             if (!pending.done) {
               pending.done = true;
               delete this._pending[port];
@@ -672,9 +707,8 @@
                 clean: "",
               });
             }
-          }, waitMs),
-        };
-        this._pending[port] = pending;
+          }, waitMs);
+        }
       }));
     }
 
@@ -804,7 +838,7 @@
       const cmdStr = `IMGGET${Number(imageType)}T1R2F1Q${Number(imageNo)}I`;
       const frame = global.VoiProtocol.frameWriteCommand(cmdStr, true);
 
-      return this._enqueue(port, () => new Promise((resolve) => {
+      return this._enqueue(port, () => new Promise(async (resolve) => {
         const chunks = [];
         let totalLen = 0;
         let settled = false;
@@ -894,7 +928,7 @@
         };
 
         try {
-          this._publishSerial(port, frame);
+          await this._publishSerial(port, frame);
         } catch (err) {
           delete this._rawCapture[port];
           resolve({

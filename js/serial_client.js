@@ -219,6 +219,7 @@
       this.lastError = null;
       this.dirtyPorts = {};
       this.deviceInfoByPort = {};
+      this.txPacing = { chunkSize: 32, delayMs: 20 };
 
       this._reader = null;
       this._writer = null;
@@ -537,11 +538,37 @@
       return next;
     }
 
+    setTxPacing({ chunkSize, delayMs } = {}) {
+      const sz = Math.max(0, Math.min(4096, parseInt(chunkSize, 10) || 0));
+      const dl = Math.max(0, Math.min(2000, parseInt(delayMs, 10) || 0));
+      this.txPacing = { chunkSize: sz, delayMs: dl };
+    }
+
+    async _writeBytesPaced(bytes) {
+      const sz = this.txPacing?.chunkSize || 0;
+      const dl = this.txPacing?.delayMs || 0;
+      if (!sz || bytes.length <= sz) {
+        await this._writer.write(bytes);
+        return 1;
+      }
+      let chunks = 0;
+      for (let off = 0; off < bytes.length; off += sz) {
+        const slice = bytes.subarray(off, Math.min(off + sz, bytes.length));
+        await this._writer.write(slice);
+        chunks++;
+        if (off + sz < bytes.length && dl > 0) {
+          await new Promise((r) => setTimeout(r, dl));
+        }
+      }
+      return chunks;
+    }
+
     async sendRawTrigger(_port, rawText) {
       return this._enqueue(async () => {
         if (!this._writer || !this.brokerConnected) throw new Error("Serial port not connected");
-        await this._writer.write(stringToBytes(rawText));
-        this._emitLog("tx", "COM/tty", JSON.stringify(rawText));
+        const n = await this._writeBytesPaced(stringToBytes(rawText));
+        const suffix = n > 1 ? ` [${n} chunks]` : "";
+        this._emitLog("tx", "COM/tty", JSON.stringify(rawText) + suffix);
         return { ok: true, topic: "COM/tty", sent: rawText };
       });
     }
@@ -555,19 +582,23 @@
         const pending = {
           done: false,
           resolve,
-          timer: setTimeout(() => {
-            if (!pending.done) {
-              pending.done = true;
-              this._pending = null;
-              this._demux.abortFrame();
-              resolve({ ok: false, status: "timeout", error: `No response on serial port within ${(waitMs / 1000).toFixed(1)}s`, raw: "", body: "", clean: "" });
-            }
-          }, waitMs),
+          timer: null,
         };
         this._pending = pending;
         try {
-          await this._writer.write(stringToBytes(frame));
-          this._emitLog("tx", "COM/tty", JSON.stringify(frame));
+          const n = await this._writeBytesPaced(stringToBytes(frame));
+          const suffix = n > 1 ? ` [${n} chunks]` : "";
+          this._emitLog("tx", "COM/tty", JSON.stringify(frame) + suffix);
+          if (!pending.done) {
+            pending.timer = setTimeout(() => {
+              if (!pending.done) {
+                pending.done = true;
+                this._pending = null;
+                this._demux.abortFrame();
+                resolve({ ok: false, status: "timeout", error: `No response on serial port within ${(waitMs / 1000).toFixed(1)}s`, raw: "", body: "", clean: "" });
+              }
+            }, waitMs);
+          }
         } catch (err) {
           if (!pending.done) {
             pending.done = true;

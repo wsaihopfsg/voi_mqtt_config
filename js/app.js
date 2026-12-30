@@ -187,6 +187,35 @@
   const mqttClient = new window.VoiMqttClient(makeCommonCallbacks("mqtt"));
   const serialClient = new window.VoiSerialClient(makeCommonCallbacks("serial"));
 
+  const TX_PACING_KEY = "voi_tx_pacing_v1";
+  function loadTxPacing() {
+    try {
+      const raw = localStorage.getItem(TX_PACING_KEY);
+      if (raw) {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === "object") {
+          return {
+            chunkSize: Math.max(0, Math.min(4096, parseInt(obj.chunkSize, 10) || 0)),
+            delayMs: Math.max(0, Math.min(2000, parseInt(obj.delayMs, 10) || 0)),
+          };
+        }
+      }
+    } catch (_) {}
+    return { chunkSize: 32, delayMs: 20 };
+  }
+
+  let txPacing = loadTxPacing();
+  function applyTxPacing(next) {
+    txPacing = {
+      chunkSize: Math.max(0, Math.min(4096, parseInt(next.chunkSize, 10) || 0)),
+      delayMs: Math.max(0, Math.min(2000, parseInt(next.delayMs, 10) || 0)),
+    };
+    mqttClient.setTxPacing(txPacing);
+    serialClient.setTxPacing(txPacing);
+    try { localStorage.setItem(TX_PACING_KEY, JSON.stringify(txPacing)); } catch (_) {}
+  }
+  applyTxPacing(txPacing);
+
   function activeTransport() {
     return activeMode === "serial" ? serialClient : mqttClient;
   }
@@ -2152,6 +2181,18 @@
         <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;">
           ${["QRYSYS", "128*", "QRC*", "SCN*", "SCNTRG1", "SCNMOD0", "SCNTCE1", "SCNTCT2A54", "SCNTCP2A50"].map((c) => `<button class="btn btn-secondary btn-sm cli-preset" data-cmd="${c}">${c}</button>`).join("")}
         </div>
+        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;align-items:center;gap:10px;font-size:12.5px;">
+          <strong>TX Pacing:</strong>
+          <label style="display:flex;align-items:center;gap:5px;">
+            <span class="muted">Chunk (bytes)</span>
+            <input type="number" id="cli-tx-chunk" min="0" max="512" step="1" value="${txPacing.chunkSize}" style="width:74px;padding:4px 7px;" />
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;">
+            <span class="muted">Delay (ms)</span>
+            <input type="number" id="cli-tx-delay" min="0" max="500" step="1" value="${txPacing.delayMs}" style="width:74px;padding:4px 7px;" />
+          </label>
+          <span class="muted small">Applies to all Serial &amp; MQTT commands (0 = off; prevents 64B UART FIFO overrun)</span>
+        </div>
         <div id="cli-response" class="card" style="margin-top:12px;margin-bottom:0;background:var(--surface-alt);font-family:monospace;font-size:12.5px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
           <div id="cli-response-text" style="flex:1;min-width:0;white-space:pre-wrap;word-break:break-all;">Ready.</div>
           <div style="display:flex;flex-direction:column;align-items:flex-end;flex-shrink:0;text-align:right;max-width:240px;">
@@ -2208,6 +2249,23 @@
         }
       }
     };
+
+    const onPacingChange = () => {
+      applyTxPacing({
+        chunkSize: $("cli-tx-chunk").value,
+        delayMs: $("cli-tx-delay").value,
+      });
+      $("cli-tx-chunk").value = txPacing.chunkSize;
+      $("cli-tx-delay").value = txPacing.delayMs;
+      toast(
+        txPacing.chunkSize > 0
+          ? `TX pacing updated: ${txPacing.chunkSize}B chunks / ${txPacing.delayMs}ms delay`
+          : "TX chunking disabled",
+        "info"
+      );
+    };
+    $("cli-tx-chunk").onchange = onPacingChange;
+    $("cli-tx-delay").onchange = onPacingChange;
 
     $("cli-form").onsubmit = async (e) => {
       e.preventDefault();
